@@ -23,7 +23,8 @@ export function defaultSettings(): AppSettings {
   return {
     vaultPath: join(homedir(), 'Documents', 'ResearchVault'),
     shioriPath: join(homedir(), 'Documents', 'Shiori'),
-    theme: 'dark'
+    theme: 'dark',
+    showCardMedia: true
   }
 }
 
@@ -40,6 +41,7 @@ function load(): StoredSettings {
     vaultPath: typeof raw.vaultPath === 'string' && raw.vaultPath ? raw.vaultPath : defaults.vaultPath,
     shioriPath: typeof raw.shioriPath === 'string' && raw.shioriPath ? raw.shioriPath : defaults.shioriPath,
     theme: THEMES.includes(raw.theme as ThemeMode) ? (raw.theme as ThemeMode) : defaults.theme,
+    showCardMedia: typeof raw.showCardMedia === 'boolean' ? raw.showCardMedia : defaults.showCardMedia,
     trustedRepos: Array.isArray(raw.trustedRepos) ? raw.trustedRepos.filter((p) => typeof p === 'string') : undefined
   }
   return cache
@@ -51,8 +53,8 @@ async function persist(next: StoredSettings): Promise<void> {
 }
 
 export function loadSettings(): AppSettings {
-  const { vaultPath, shioriPath, theme } = load()
-  return { vaultPath, shioriPath, theme }
+  const { vaultPath, shioriPath, theme, showCardMedia } = load()
+  return { vaultPath, shioriPath, theme, showCardMedia }
 }
 
 export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
@@ -61,6 +63,7 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
   if (typeof patch.vaultPath === 'string' && patch.vaultPath) next.vaultPath = patch.vaultPath
   if (typeof patch.shioriPath === 'string' && patch.shioriPath) next.shioriPath = patch.shioriPath
   if (patch.theme && THEMES.includes(patch.theme)) next.theme = patch.theme
+  if (typeof patch.showCardMedia === 'boolean') next.showCardMedia = patch.showCardMedia
   await persist(next)
   return loadSettings()
 }

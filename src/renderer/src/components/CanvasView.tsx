@@ -24,10 +24,11 @@ import {
   ClipboardPaste,
   Copy,
   Download,
-  ExternalLink,
   GitBranch,
   GitFork,
   Group,
+  Image as ImageIcon,
+  Play,
   LayoutGrid,
   Maximize2,
   Minus,
@@ -51,8 +52,10 @@ import type {
   ProjectRecord,
   ResearchNode
 } from '../../../shared/types'
+import { cardMediaHeight, cardMediaItems, IMAGE_ONLY_LINE, type CardMediaItem } from '../lib/cardMedia'
 import { hasFiles } from '../lib/files'
 import { computeAncestorPath, computeAutoLayout, PAPER_NODE_H, PAPER_NODE_W, RESEARCH_NODE_H, RESEARCH_NODE_W } from '../lib/layout'
+import { MediaLightbox } from './MediaLightbox'
 import { MetricChips } from './MetricChips'
 
 interface ResearchCardData extends Record<string, unknown> {
@@ -73,6 +76,9 @@ interface ResearchCardData extends Record<string, unknown> {
   onCancelInlineTitle: () => void
   onCopyContext: (nodeId: string) => void
   onClickGit: (hash: string) => void
+  media: CardMediaItem[]
+  showMedia: boolean
+  onPreviewMedia: (items: CardMediaItem[], index: number) => void
 }
 
 interface PaperCardData extends Record<string, unknown> {
@@ -94,10 +100,11 @@ interface SectionCardData extends Record<string, unknown> {
 
 const SECTION_COLORS: CanvasSection['color'][] = ['neutral', 'blue', 'green', 'amber', 'purple']
 
-function summarizeMarkdownBody(body: string, max: number): string[] {
+function summarizeMarkdownBody(body: string, max: number, hideImages: boolean): string[] {
   if (!body.trim()) return []
   return body
     .split('\n')
+    .filter((line) => !(hideImages && IMAGE_ONLY_LINE.test(line)))
     .map((line) => line.replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+(\[[ x]\]\s+)?/, '· ').replace(/!\[[^\]]*\]\([^)]*\)/g, '[图片]').trim())
     .filter((line) => line.length > 0 && !line.startsWith('```'))
     .slice(0, max)
@@ -121,7 +128,10 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
     onCommitInlineTitle,
     onCancelInlineTitle,
     onCopyContext,
-    onClickGit
+    onClickGit,
+    media,
+    showMedia,
+    onPreviewMedia
   } = data
   const [titleDraft, setTitleDraft] = useState(node.title)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -147,7 +157,11 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
 
   const targetPos = direction === 'LR' ? Position.Left : Position.Top
   const sourcePos = direction === 'LR' ? Position.Right : Position.Bottom
-  const excerptLines = useMemo(() => summarizeMarkdownBody(node.body, node.metrics.length > 0 ? 2 : 3), [node.body, node.metrics.length])
+  const thumbs = showMedia ? media : []
+  const excerptLines = useMemo(
+    () => summarizeMarkdownBody(node.body, thumbs.length > 0 ? 2 : node.metrics.length > 0 ? 2 : 3, thumbs.length > 0),
+    [node.body, node.metrics.length, thumbs.length]
+  )
   const statusOpt = nodeStatusOption(node.status)
   const deadEnd = node.status === 'abandoned' || node.status === 'paused'
 
@@ -205,6 +219,31 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
         </div>
       )}
 
+      {thumbs.length > 0 && !isInlineEditing && (
+        <div className={`card-media count-${Math.min(thumbs.length, 3)} nodrag`}>
+          {thumbs.slice(0, 3).map((m, i) => (
+            <button
+              key={m.url}
+              className="card-media-item"
+              onClick={(e) => {
+                e.stopPropagation()
+                onPreviewMedia(thumbs, i)
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              title={m.label}
+            >
+              {m.kind === 'video' ? <video src={m.url} muted preload="metadata" /> : <img src={m.url} alt={m.label} loading="lazy" draggable={false} />}
+              {m.kind === 'video' && (
+                <span className="card-media-play">
+                  <Play size={14} />
+                </span>
+              )}
+              {i === 2 && thumbs.length > 3 && <span className="card-media-more">+{thumbs.length - 3}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
       {node.metrics.length > 0 && <MetricChips metrics={node.metrics} max={3} className="calm-card-metrics" />}
 
       {deadEnd && node.failureReason && (
@@ -240,21 +279,21 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
               </button>
             </div>
           )}
-          {node.wandbUrl && /^https?:\/\//i.test(node.wandbUrl) && (
+          {!showMedia && media.length > 0 && (
             <button
               className="calm-badge"
               onClick={(e) => {
                 e.stopPropagation()
-                void window.ideas.openExternal(node.wandbUrl!)
+                onPreviewMedia(media, 0)
               }}
-              title={node.wandbUrl}
+              title={`${media.length} 张图片 / 视频（点击预览；可在设置中改为在卡片上展开）`}
             >
-              <ExternalLink size={10} /> Run
+              <ImageIcon size={10} /> {media.length}
             </button>
           )}
-          {node.media.length > 0 && (
-            <span className="calm-badge is-static" title={`${node.media.length} 个附件`}>
-              <Paperclip size={10} /> {node.media.length}
+          {node.media.some((m) => m.kind === 'link') && (
+            <span className="calm-badge is-static" title="文件附件">
+              <Paperclip size={10} /> {node.media.filter((m) => m.kind === 'link').length}
             </span>
           )}
         </div>
@@ -465,6 +504,8 @@ interface CanvasViewProps {
   onFocusGitCommit: (hash: string) => void
   /** targetNodeId: the files were dropped onto this card (attach to it) */
   onDropFiles: (files: File[], pos: CanvasNodePosition, targetNodeId?: string) => void
+  /** Global setting: show image / video thumbnails on cards */
+  showCardMedia: boolean
 }
 
 const CanvasInner: React.FC<CanvasViewProps> = ({
@@ -498,7 +539,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   onPinPaperAt,
   onCopyBranchContext,
   onFocusGitCommit,
-  onDropFiles
+  onDropFiles,
+  showCardMedia
 }) => {
   const reactFlow = useReactFlow()
   const viewport = useViewport()
@@ -510,6 +552,16 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [selectedCount, setSelectedCount] = useState(0)
   const [dropActive, setDropActive] = useState(false)
+  const [preview, setPreview] = useState<{ items: CardMediaItem[]; index: number } | null>(null)
+  const openPreview = useCallback((items: CardMediaItem[], index: number) => setPreview({ items, index }), [])
+  const mediaByNode = useMemo(
+    () => new Map(project.nodes.map((n) => [n.id, cardMediaItems(n, project.dirPath)])),
+    [project.nodes, project.dirPath]
+  )
+  const heightOf = useCallback(
+    (n: ResearchNode) => RESEARCH_NODE_H + (showCardMedia ? cardMediaHeight(mediaByNode.get(n.id)?.length ?? 0) : 0),
+    [showCardMedia, mediaByNode]
+  )
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const connectingSourceRef = useRef<string | null>(null)
   const draggingRef = useRef(false)
@@ -627,7 +679,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     const positions = project.canvas.positions
     const missing =
       project.nodes.some((n) => !positions[n.id]) || project.canvas.pinnedPapers.some((pid) => !positions[`paper:${pid}`])
-    return missing ? computeAutoLayout(project.nodes, project.canvas.pinnedPapers, direction) : {}
+    return missing ? computeAutoLayout(project.nodes, project.canvas.pinnedPapers, direction, heightOf) : {}
   }, [project.nodes, project.canvas.positions, project.canvas.pinnedPapers, direction])
 
   const computedNodes = useMemo<Node[]>(() => {
@@ -672,7 +724,10 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           onCommitInlineTitle: handleCommitInlineTitle,
           onCancelInlineTitle: onClearInlineEdit,
           onCopyContext: onCopyBranchContext,
-          onClickGit: onFocusGitCommit
+          onClickGit: onFocusGitCommit,
+          media: mediaByNode.get(rn.id) ?? [],
+          showMedia: showCardMedia,
+          onPreviewMedia: openPreview
         } satisfies ResearchCardData
       })
     }
@@ -967,7 +1022,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   )
 
   const handleAutoLayout = (nextDir: 'LR' | 'TB'): void => {
-    const positions = computeAutoLayout(project.nodes, project.canvas.pinnedPapers, nextDir)
+    const positions = computeAutoLayout(project.nodes, project.canvas.pinnedPapers, nextDir, heightOf)
     onUpdateCanvas({ direction: nextDir, positions }, '自动排版')
     setTimeout(() => void reactFlow.fitView({ padding: 0.22, duration: 240 }), 60)
   }
@@ -1019,7 +1074,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (disableShortcuts || inlineEditNodeId) return
+      if (disableShortcuts || inlineEditNodeId || preview) return
       const target = e.target as HTMLElement | null
       const inInput = Boolean(
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
@@ -1055,7 +1110,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [disableShortcuts, inlineEditNodeId, showCanvasSearch, selectedResearchNode, contextMenu, handleAddOrWrapSection, onForkNode, onAddSiblingNode, onEditNode])
+  }, [disableShortcuts, inlineEditNodeId, preview, showCanvasSearch, selectedResearchNode, contextMenu, handleAddOrWrapSection, onForkNode, onAddSiblingNode, onEditNode])
 
   const filteredPapers = useMemo(() => {
     const q = paperQuery.trim().toLowerCase()
@@ -1140,7 +1195,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         selectionOnDrag
         selectionMode={SelectionMode.Partial}
         panOnDrag={[1, 2]}
-        deleteKeyCode={disableShortcuts || inlineEditNodeId || showCanvasSearch ? null : ['Backspace', 'Delete']}
+        deleteKeyCode={disableShortcuts || inlineEditNodeId || showCanvasSearch || preview ? null : ['Backspace', 'Delete']}
         minZoom={0.22}
         maxZoom={2}
         defaultViewport={project.canvas.viewport}
@@ -1150,6 +1205,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       >
         <Background variant={BackgroundVariant.Dots} gap={28} size={1} color="hsl(var(--faint-foreground) / 0.18)" />
       </ReactFlow>
+
+      {preview && <MediaLightbox items={preview.items} index={preview.index} onClose={() => setPreview(null)} />}
 
       {dropActive && (
         <div className="canvas-drop-overlay">

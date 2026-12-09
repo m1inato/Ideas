@@ -37,8 +37,11 @@ export function computeAncestorPath(nodes: ResearchNode[], targetId: string | nu
 export function computeAutoLayout(
   nodes: ResearchNode[],
   pinnedPaperIds: string[],
-  direction: 'LR' | 'TB' = 'LR'
+  direction: 'LR' | 'TB' = 'LR',
+  /** Real card height (cards with thumbnails are taller) — defaults to the base height */
+  heightOf: (n: ResearchNode) => number = () => RESEARCH_NODE_H
 ): Record<string, CanvasNodePosition> {
+  const heights = new Map(nodes.map((n) => [n.id, heightOf(n)]))
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
   g.setGraph({
@@ -50,7 +53,7 @@ export function computeAutoLayout(
   })
 
   for (const n of nodes) {
-    g.setNode(n.id, { width: RESEARCH_NODE_W, height: RESEARCH_NODE_H })
+    g.setNode(n.id, { width: RESEARCH_NODE_W, height: heights.get(n.id) ?? RESEARCH_NODE_H })
   }
   for (const n of nodes) {
     for (const pid of n.parents) {
@@ -81,7 +84,7 @@ export function computeAutoLayout(
     if (pos) {
       positions[n.id] = {
         x: Math.round(pos.x - RESEARCH_NODE_W / 2),
-        y: Math.round(pos.y - RESEARCH_NODE_H / 2)
+        y: Math.round(pos.y - (heights.get(n.id) ?? RESEARCH_NODE_H) / 2)
       }
     }
   }

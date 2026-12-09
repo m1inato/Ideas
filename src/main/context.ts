@@ -79,7 +79,6 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
     if (node.gitBranch || node.gitCommit) {
       meta.push(`Git: \`${node.gitBranch || ''}${node.gitCommit ? `@${node.gitCommit.slice(0, 10)}` : ''}\``)
     }
-    if (node.wandbUrl) meta.push(`Run: ${node.wandbUrl}`)
     lines.push(`- ${meta.join(' | ')}`)
     const m = metricsLine(node)
     if (m) lines.push(`- 核心指标：${m}`)

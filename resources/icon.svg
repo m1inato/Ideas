@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f3a50"/>
+      <stop offset="1" stop-color="#121826"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.72" cy="0.3" r="0.6">
+      <stop offset="0" stop-color="#5aa9ff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#5aa9ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="live" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#e9e3d6"/>
+      <stop offset="1" stop-color="#7cd992"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  </g>
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#glow)"/>
+    <!-- faint dot grid, like the canvas -->
+    <g fill="#ffffff" fill-opacity="0.06">
+      <circle cx="190" cy="190" r="5"/><circle cx="290" cy="190" r="5"/><circle cx="390" cy="190" r="5"/><circle cx="190" cy="290" r="5"/><circle cx="190" cy="390" r="5"/>
+      <circle cx="834" cy="834" r="5"/><circle cx="734" cy="834" r="5"/><circle cx="834" cy="734" r="5"/><circle cx="634" cy="834" r="5"/>
+    </g>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+
+  <!-- dead-end branch -->
+  <path d="M 300 600 C 400 600, 420 730, 540 740" fill="none" stroke="#9aa3b5" stroke-opacity="0.55" stroke-width="22" stroke-linecap="round" stroke-dasharray="2 44"/>
+  <circle cx="584" cy="742" r="40" fill="#1a2030" stroke="#ff5a4f" stroke-opacity="0.8" stroke-width="12"/>
+  <path d="M 568 726 L 600 758 M 600 726 L 568 758" stroke="#ff5a4f" stroke-opacity="0.85" stroke-width="11" stroke-linecap="round"/>
+
+  <!-- living branch -->
+  <path d="M 300 600 C 400 600, 410 440, 540 430 C 640 422, 650 330, 728 318" fill="none" stroke="url(#live)" stroke-width="26" stroke-linecap="round"/>
+  <circle cx="560" cy="430" r="38" fill="#e9e3d6"/>
+  <circle cx="752" cy="314" r="70" fill="#34c759" fill-opacity="0.35" filter="url(#soft)"/>
+  <circle cx="752" cy="314" r="54" fill="#5fd98a"/>
+  <circle cx="752" cy="314" r="54" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="6"/>
+
+  <!-- root -->
+  <circle cx="290" cy="600" r="62" fill="#f3eee3"/>
+  <circle cx="290" cy="600" r="26" fill="#2f3a50"/>
+
+  <!-- idea spark -->
+  <path d="M 812 186 C 818 222, 826 230, 862 236 C 826 242, 818 250, 812 286 C 806 250, 798 242, 762 236 C 798 230, 806 222, 812 186 Z" fill="#ffcc66"/>
+</svg>

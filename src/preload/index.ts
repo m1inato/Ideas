@@ -44,6 +44,7 @@ export const ideasApi = {
   // Settings
   getSettings: () => invoke<AppSettings>('settings:get'),
   setTheme: (theme: ThemeMode) => invoke<AppSettings>('settings:setTheme', theme),
+  setShowCardMedia: (value: boolean) => invoke<AppSettings>('settings:setShowCardMedia', value),
   pickVault: () => invoke<AppSettings | null>('settings:pickVault'),
   pickShiori: () => invoke<AppSettings | null>('settings:pickShiori'),
 

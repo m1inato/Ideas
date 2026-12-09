@@ -20,6 +20,8 @@ export interface AppSettings {
   vaultPath: string
   shioriPath: string
   theme: ThemeMode
+  /** Show image / video thumbnails on canvas cards (otherwise only an attachment count) */
+  showCardMedia: boolean
 }
 
 export interface PaperIdeaFields {
@@ -81,7 +83,6 @@ export interface ResearchNode {
   papers: string[]
   gitBranch?: string
   gitCommit?: string
-  wandbUrl?: string
   failureReason?: string
   metrics: MetricEntry[]
   media: MediaAttachment[]
@@ -242,7 +243,6 @@ export interface NodeFieldsPatch {
   body?: string
   gitBranch?: string | null
   gitCommit?: string | null
-  wandbUrl?: string | null
   failureReason?: string | null
   metrics?: MetricEntry[]
   media?: MediaAttachment[]

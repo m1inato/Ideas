@@ -3556,3 +3556,166 @@ button.crumb-title:hover {
   max-width: min(560px, calc(100vw - 44px));
   line-height: 1.5;
 }
+
+/* Progress cell: hover actions sit on the stats line only */
+.m-progress-head {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  min-height: 24px;
+}
+.m-progress-head .m-hover-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.m-row:hover .m-progress-head .m-hover-actions {
+  pointer-events: auto;
+}
+.m-row:hover .m-progress-head .m-meta-count {
+  opacity: 0;
+}
+
+/* ---- card thumbnails ---- */
+.card-media {
+  display: grid;
+  gap: 4px;
+  margin-left: 17px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.card-media.count-1 {
+  grid-template-columns: 1fr;
+}
+.card-media.count-2 {
+  grid-template-columns: 1fr 1fr;
+}
+.card-media.count-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+.card-media-item {
+  position: relative;
+  padding: 0;
+  border: none;
+  background: hsl(var(--muted));
+  cursor: zoom-in;
+  overflow: hidden;
+  border-radius: 6px;
+  height: 84px;
+}
+.card-media.count-1 .card-media-item {
+  height: 144px;
+}
+.card-media-item img,
+.card-media-item video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.2s ease;
+}
+.card-media-item:hover img,
+.card-media-item:hover video {
+  transform: scale(1.04);
+}
+.card-media-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: hsl(0 0% 0% / 0.55);
+  color: #fff;
+  pointer-events: none;
+}
+.card-media-more {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: hsl(0 0% 0% / 0.5);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* ---- media lightbox ---- */
+.lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: hsl(0 0% 0% / 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: modalPop 0.14s ease;
+}
+.lightbox-stage {
+  max-width: 88vw;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.lightbox-media {
+  max-width: 88vw;
+  max-height: calc(86vh - 34px);
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 20px 60px hsl(0 0% 0% / 0.5);
+  background: hsl(0 0% 10%);
+}
+.lightbox-caption {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  max-width: 88vw;
+  color: hsl(0 0% 85%);
+  font-size: 12.5px;
+}
+.lightbox-caption .mono-meta {
+  color: hsl(0 0% 70%);
+}
+.lightbox-nav,
+.lightbox-close {
+  position: absolute;
+  border: none;
+  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: hsl(0 0% 100% / 0.12);
+  color: #fff;
+  cursor: pointer;
+}
+.lightbox-nav:hover,
+.lightbox-close:hover {
+  background: hsl(0 0% 100% / 0.22);
+}
+.lightbox-nav.is-prev {
+  left: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.lightbox-nav.is-next {
+  right: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.lightbox-close {
+  top: 56px;
+  right: 24px;
+}

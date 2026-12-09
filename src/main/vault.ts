@@ -44,7 +44,6 @@ const NODE_KEYS = [
   'papers',
   'gitBranch',
   'gitCommit',
-  'wandbUrl',
   'failureReason',
   'metrics',
   'media',
@@ -235,7 +234,6 @@ function nodeFromDoc(
     papers: unique(asStringArray(d.papers)),
     gitBranch: asString(d.gitBranch),
     gitCommit: asString(d.gitCommit),
-    wandbUrl: asString(d.wandbUrl),
     failureReason: asString(d.failureReason),
     metrics: sanitizeMetrics(d.metrics),
     media: sanitizeMedia(d.media),
@@ -312,7 +310,6 @@ async function writeNode(
     papers: content.papers,
     gitBranch: content.gitBranch || undefined,
     gitCommit: content.gitCommit || undefined,
-    wandbUrl: content.wandbUrl || undefined,
     failureReason: content.failureReason || undefined,
     metrics: metrics.length > 0 ? metrics : undefined,
     media: media.length > 0 ? media : undefined,
@@ -382,7 +379,7 @@ function applyPatch(node: ResearchNode, patch: NodePatch, all: ResearchNode[]): 
   if (s.type && NODE_TYPES.includes(s.type)) out.type = s.type
   if (s.status && NODE_STATUS_LIST.includes(s.status)) out.status = s.status
   if (typeof s.body === 'string') out.body = s.body
-  for (const key of ['gitBranch', 'gitCommit', 'wandbUrl', 'failureReason'] as const) {
+  for (const key of ['gitBranch', 'gitCommit', 'failureReason'] as const) {
     if (s[key] !== undefined) {
       const v = s[key] == null ? '' : String(s[key]).trim()
       out[key] = v || undefined
@@ -848,7 +845,6 @@ async function saveNodeImpl(
     body: node.body,
     gitBranch: node.gitBranch ?? null,
     gitCommit: node.gitCommit ?? null,
-    wandbUrl: node.wandbUrl ?? null,
     failureReason: node.failureReason ?? null,
     metrics: node.metrics,
     media: node.media

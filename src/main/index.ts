@@ -232,9 +232,15 @@ function syncOnFocus(): void {
 /* Window                                                               */
 /* ------------------------------------------------------------------ */
 
+/** Packaged builds get the icon from the app bundle; in `npm run dev` use the source PNG. */
+function devIconPath(): string | undefined {
+  return app.isPackaged ? undefined : join(__dirname, '../../resources/icon.png')
+}
+
 function createWindow(): void {
   const settings = loadSettings()
   mainWindow = new BrowserWindow({
+    icon: devIconPath(),
     width: 1420,
     height: 920,
     minWidth: 960,
@@ -284,10 +290,14 @@ function registerIpc(): void {
     mainWindow?.setBackgroundColor(windowBg(next.theme))
     return next
   })
+  handle('settings:setShowCardMedia', (value: boolean) => saveSettings({ showCardMedia: Boolean(value) }))
   handle('settings:pickVault', async (): Promise<AppSettings | null> => {
     const folder = await pickFolder('选择 Markdown Vault 目录', loadSettings().vaultPath)
     if (!folder) return null
     const next = await saveSettings({ vaultPath: folder })
+    const icon = devIconPath()
+    if (icon && process.platform === 'darwin') app.dock?.setIcon(icon)
+
     await ensureVault(vaultCtx())
     await migrateTrustedRepos(await listBoundRepoPaths(vaultCtx()))
     restartWatchers()

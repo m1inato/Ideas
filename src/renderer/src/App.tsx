@@ -1005,6 +1005,7 @@ export const App: React.FC = () => {
                 setGitSidebarOpen(true)
               }}
               onDropFiles={(files, pos, targetId) => void handleDropFiles(files, pos, targetId)}
+              showCardMedia={settings.showCardMedia}
             />
 
             {gitSidebarOpen && (
@@ -1107,6 +1108,25 @@ export const App: React.FC = () => {
                   <button className="btn btn-secondary btn-xs" onClick={() => void changeShiori()}>
                     更改
                   </button>
+                </div>
+              </div>
+              <div className="field-group">
+                <label>画布卡片上的图片 / 视频</label>
+                <div className="segmented-control full">
+                  {(
+                    [
+                      [true, '展开显示缩略图'],
+                      [false, '收起（只显示数量）']
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={label}
+                      className={`seg-btn ${settings.showCardMedia === value ? 'active' : ''}`}
+                      onClick={async () => setSettings(await window.ideas.setShowCardMedia(value))}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="field-group">

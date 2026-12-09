@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { ChevronDown, ChevronRight, ExternalLink, FileText, GitBranch, Paperclip, Plus, Trash2, Video, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, GitBranch, Paperclip, Plus, Trash2, Video, X } from 'lucide-react'
 import type { MediaAttachment, MetricEntry, ResearchNode } from '../../../shared/types'
 import { errMsg, fileBytes, hasFiles, imageExt, isImageFile, isVideoFile, extOf } from '../lib/files'
 
@@ -22,7 +22,7 @@ function mediaAbsPath(projectDir: string, path: string): string {
 
 /** Metrics, "why we dropped it", run link and attachments — the experiment record of a node. */
 export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir, onChange, onToast }) => {
-  const hasMeta = draft.metrics.length > 0 || draft.media.length > 0 || Boolean(draft.failureReason || draft.wandbUrl)
+  const hasMeta = draft.metrics.length > 0 || draft.media.length > 0 || Boolean(draft.failureReason)
   const [open, setOpen] = useState(hasMeta || draft.status === 'abandoned' || draft.status === 'paused')
   const [dragOver, setDragOver] = useState(false)
   const deadEnd = draft.status === 'abandoned' || draft.status === 'paused'
@@ -68,8 +68,7 @@ export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir,
   const summary = [
     draft.metrics.length ? `${draft.metrics.length} 个指标` : '',
     draft.media.length ? `${draft.media.length} 个附件` : '',
-    draft.failureReason ? '有放弃原因' : '',
-    draft.wandbUrl ? 'Run 链接' : ''
+    draft.failureReason ? '有放弃原因' : ''
   ]
     .filter(Boolean)
     .join(' · ')
@@ -89,7 +88,7 @@ export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir,
       <button type="button" className="node-meta-toggle" onClick={() => setOpen((v) => !v)}>
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         <span>实验记录</span>
-        <span className="node-meta-summary">{summary || '指标 · 放弃原因 · Run 链接 · 附件'}</span>
+        <span className="node-meta-summary">{summary || '指标 · 放弃原因 · 附件'}</span>
       </button>
 
       {open && (
@@ -131,23 +130,6 @@ export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir,
               placeholder="为什么这条路走不通？「复制给 AI」时会附上，避免模型再次建议同样的方案"
               onChange={(e) => onChange({ failureReason: e.target.value || undefined })}
             />
-          </div>
-
-          <div className="node-meta-row">
-            <label>Run 链接</label>
-            <div className="inline-form">
-              <input
-                type="url"
-                value={draft.wandbUrl ?? ''}
-                placeholder="https://wandb.ai/…  或 TensorBoard / MLflow 链接"
-                onChange={(e) => onChange({ wandbUrl: e.target.value || undefined })}
-              />
-              {draft.wandbUrl && /^https?:\/\//i.test(draft.wandbUrl) && (
-                <button type="button" className="icon-btn" title="在浏览器打开" onClick={() => window.ideas.openExternal(draft.wandbUrl!)}>
-                  <ExternalLink size={13} />
-                </button>
-              )}
-            </div>
           </div>
 
           <div className="node-meta-row">

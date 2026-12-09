@@ -375,23 +375,26 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                           <td style={{ textAlign: 'right' }}>
                             <div className="m-right-cell">
                               <div className="m-progress">
-                                <span className="m-meta-count">{nodeStats(proj)}</span>
+                                {/* Hover actions replace only the stats line — never cover the metric chips */}
+                                <div className="m-progress-head">
+                                  <span className="m-meta-count">{nodeStats(proj)}</span>
+                                  <div className="m-hover-actions" onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      className="icon-btn"
+                                      onClick={() => setEditProj({ id: proj.id, field: 'title', value: proj.title })}
+                                      title="重命名"
+                                    >
+                                      <Pencil size={12} />
+                                    </button>
+                                    <button className="icon-btn" onClick={() => onOpenProjectCanvas(proj.id)} title="打开画布">
+                                      <ArrowRight size={13} />
+                                    </button>
+                                    <button className="icon-btn danger-text" onClick={() => void onDeleteProject(proj)} title="删除（移到废纸篓）">
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
+                                </div>
                                 <MetricChips metrics={metrics} max={2} className="is-right" />
-                              </div>
-                              <div className="m-hover-actions" onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  className="icon-btn"
-                                  onClick={() => setEditProj({ id: proj.id, field: 'title', value: proj.title })}
-                                  title="重命名"
-                                >
-                                  <Pencil size={12} />
-                                </button>
-                                <button className="icon-btn" onClick={() => onOpenProjectCanvas(proj.id)} title="打开画布">
-                                  <ArrowRight size={13} />
-                                </button>
-                                <button className="icon-btn danger-text" onClick={() => void onDeleteProject(proj)} title="删除（移到废纸篓）">
-                                  <Trash2 size={12} />
-                                </button>
                               </div>
                             </div>
                           </td>
