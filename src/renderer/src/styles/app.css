@@ -3749,3 +3749,88 @@ button.crumb-title:hover {
   border-top-right-radius: 10px;
   border-bottom-right-radius: 10px;
 }
+
+/* =====================================================================
+   Canvas card v2 — wider, readable text block, airy divider, media below
+   ===================================================================== */
+.calm-card {
+  width: 340px;
+  padding: 16px 18px 12px;
+  gap: 9px;
+}
+.calm-card-title {
+  font-size: 14.5px;
+  line-height: 1.42;
+}
+.calm-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.calm-card-body {
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: hsl(var(--foreground) / 0.72);
+}
+.card-text-h {
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: hsl(var(--foreground) / 0.88);
+}
+.card-text-h:first-child {
+  margin-top: 0;
+}
+.card-text-p,
+.card-text-li-body {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.card-text-li {
+  display: flex;
+  gap: 7px;
+  align-items: baseline;
+}
+.card-text-mark {
+  flex-shrink: 0;
+  width: 10px;
+  color: hsl(var(--faint-foreground));
+  font-size: 11px;
+}
+.card-text-li.is-done .card-text-li-body {
+  color: hsl(var(--faint-foreground));
+  text-decoration: line-through;
+  text-decoration-color: hsl(var(--faint-foreground) / 0.6);
+}
+.calm-card-failure {
+  padding-left: 17px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.5;
+}
+/* Airy separator between the text and the pictures: generous space, line fades at both ends */
+.calm-card-divider {
+  height: 1px;
+  margin: 8px 0 8px 17px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    hsl(var(--border-strong) / 0.9) 18%,
+    hsl(var(--border-strong) / 0.9) 82%,
+    transparent
+  );
+}
+.card-media-item {
+  height: 100px;
+}
+.card-media.count-1 .card-media-item {
+  height: 176px;
+}

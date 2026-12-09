@@ -1184,10 +1184,10 @@ async function seedStarterProject(ctx: VaultCtx): Promise<void> {
     {},
     {
       positions: {
-        'n01-baseline': { x: 60, y: 180 },
-        'n02-flow-matching': { x: 430, y: 40 },
-        'n03-chunk-tactile': { x: 430, y: 310 },
-        'n04-sim2real': { x: 800, y: 310 }
+        'n01-baseline': { x: 60, y: 260 },
+        'n02-flow-matching': { x: 480, y: 20 },
+        'n03-chunk-tactile': { x: 480, y: 520 },
+        'n04-sim2real': { x: 900, y: 520 }
       },
       pinnedPapers: [],
       collapsedNodes: [],

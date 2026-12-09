@@ -1,8 +1,8 @@
 import dagre from '@dagrejs/dagre'
 import type { CanvasNodePosition, ResearchNode } from '../../../shared/types'
 
-export const RESEARCH_NODE_W = 286
-export const RESEARCH_NODE_H = 156
+export const RESEARCH_NODE_W = 352
+export const RESEARCH_NODE_H = 220
 export const PAPER_NODE_W = 248
 export const PAPER_NODE_H = 112
 

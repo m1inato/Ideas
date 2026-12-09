@@ -39,7 +39,7 @@ export function cardMediaItems(node: ResearchNode, projectDir: string): CardMedi
 /** Extra card height used by auto layout so cards with thumbnails do not overlap. */
 export function cardMediaHeight(count: number): number {
   if (count === 0) return 0
-  return count === 1 ? 156 : 96
+  // thumbnail height + divider spacing
+  return count === 1 ? 214 : 138
 }
 
-export const IMAGE_ONLY_LINE = /^\s*(!\[[^\]]*\]\([^)]*\)\s*)+$/

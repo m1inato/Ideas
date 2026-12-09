@@ -401,8 +401,8 @@ export const App: React.FC = () => {
       const parentPos = activeProject.canvas.positions[parent.id] || { x: 100, y: 160 }
       const siblingCount = activeProject.nodes.filter((n) => n.parents.includes(parent.id)).length
       return (activeProject.canvas.direction || 'LR') === 'LR'
-        ? { x: parentPos.x + 330, y: parentPos.y + siblingCount * 164 - (siblingCount > 0 ? 30 : 0) }
-        : { x: parentPos.x + siblingCount * 290, y: parentPos.y + 205 }
+        ? { x: parentPos.x + 420, y: parentPos.y + siblingCount * 250 - (siblingCount > 0 ? 40 : 0) }
+        : { x: parentPos.x + siblingCount * 390, y: parentPos.y + 280 }
     },
     [activeProject]
   )
@@ -465,7 +465,7 @@ export const App: React.FC = () => {
         papers: [...node.papers],
         body: '',
         ...(activeProject.kind === 'research' ? codeAnchor(node) : {}),
-        position: (activeProject.canvas.direction || 'LR') === 'LR' ? { x: nodePos.x, y: nodePos.y + 170 } : { x: nodePos.x + 300, y: nodePos.y }
+        position: (activeProject.canvas.direction || 'LR') === 'LR' ? { x: nodePos.x, y: nodePos.y + 250 } : { x: nodePos.x + 390, y: nodePos.y }
       })
     },
     [activeProject, createNode, codeAnchor]

@@ -52,7 +52,8 @@ import type {
   ProjectRecord,
   ResearchNode
 } from '../../../shared/types'
-import { cardMediaHeight, cardMediaItems, IMAGE_ONLY_LINE, type CardMediaItem } from '../lib/cardMedia'
+import { cardMediaHeight, cardMediaItems, type CardMediaItem } from '../lib/cardMedia'
+import { summarizeForCard } from '../lib/cardText'
 import { hasFiles } from '../lib/files'
 import { computeAncestorPath, computeAutoLayout, PAPER_NODE_H, PAPER_NODE_W, RESEARCH_NODE_H, RESEARCH_NODE_W } from '../lib/layout'
 import { MediaLightbox } from './MediaLightbox'
@@ -100,15 +101,6 @@ interface SectionCardData extends Record<string, unknown> {
 
 const SECTION_COLORS: CanvasSection['color'][] = ['neutral', 'blue', 'green', 'amber', 'purple']
 
-function summarizeMarkdownBody(body: string, max: number, hideImages: boolean): string[] {
-  if (!body.trim()) return []
-  return body
-    .split('\n')
-    .filter((line) => !(hideImages && IMAGE_ONLY_LINE.test(line)))
-    .map((line) => line.replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+(\[[ x]\]\s+)?/, '· ').replace(/!\[[^\]]*\]\([^)]*\)/g, '[图片]').trim())
-    .filter((line) => line.length > 0 && !line.startsWith('```'))
-    .slice(0, max)
-}
 
 const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, selected }) => {
   const {
@@ -158,9 +150,10 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
   const targetPos = direction === 'LR' ? Position.Left : Position.Top
   const sourcePos = direction === 'LR' ? Position.Right : Position.Bottom
   const thumbs = showMedia ? media : []
-  const excerptLines = useMemo(
-    () => summarizeMarkdownBody(node.body, thumbs.length > 0 ? 2 : node.metrics.length > 0 ? 2 : 3, thumbs.length > 0),
-    [node.body, node.metrics.length, thumbs.length]
+  // With thumbnails the text block stays compact; without them the card shows more of the note
+  const textBlocks = useMemo(
+    () => summarizeForCard(node.body, thumbs.length > 0 ? 4 : 6, thumbs.length > 0 ? 200 : 300),
+    [node.body, thumbs.length]
   )
   const statusOpt = nodeStatusOption(node.status)
   const deadEnd = node.status === 'abandoned' || node.status === 'paused'
@@ -209,47 +202,64 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
         )}
       </div>
 
-      {excerptLines.length > 0 && !isInlineEditing && (
-        <div className="calm-card-body">
-          {excerptLines.map((line, i) => (
-            <div key={i} className="truncate">
-              {line}
+      {!isInlineEditing && (textBlocks.length > 0 || node.metrics.length > 0 || (deadEnd && node.failureReason)) && (
+        <div className="calm-card-text">
+          {textBlocks.length > 0 && (
+            <div className="calm-card-body">
+              {textBlocks.map((b, i) =>
+                b.kind === 'h' ? (
+                  <div key={i} className="card-text-h">
+                    {b.text}
+                  </div>
+                ) : b.kind === 'p' ? (
+                  <p key={i} className="card-text-p">
+                    {b.text}
+                  </p>
+                ) : (
+                  <div key={i} className={`card-text-li ${b.kind === 'task' && b.done ? 'is-done' : ''}`}>
+                    <span className="card-text-mark">{b.kind === 'task' ? (b.done ? '☑' : '☐') : '•'}</span>
+                    <span className="card-text-li-body">{b.text}</span>
+                  </div>
+                )
+              )}
             </div>
-          ))}
+          )}
+          {node.metrics.length > 0 && <MetricChips metrics={node.metrics} max={4} className="calm-card-metrics" />}
+          {deadEnd && node.failureReason && (
+            <div className="calm-card-failure" title={node.failureReason}>
+              ✗ {node.failureReason}
+            </div>
+          )}
         </div>
       )}
 
       {thumbs.length > 0 && !isInlineEditing && (
-        <div className={`card-media count-${Math.min(thumbs.length, 3)} nodrag`}>
-          {thumbs.slice(0, 3).map((m, i) => (
-            <button
-              key={m.url}
-              className="card-media-item"
-              onClick={(e) => {
-                e.stopPropagation()
-                onPreviewMedia(thumbs, i)
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              title={m.label}
-            >
-              {m.kind === 'video' ? <video src={m.url} muted preload="metadata" /> : <img src={m.url} alt={m.label} loading="lazy" draggable={false} />}
-              {m.kind === 'video' && (
-                <span className="card-media-play">
-                  <Play size={14} />
-                </span>
-              )}
-              {i === 2 && thumbs.length > 3 && <span className="card-media-more">+{thumbs.length - 3}</span>}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {node.metrics.length > 0 && <MetricChips metrics={node.metrics} max={3} className="calm-card-metrics" />}
-
-      {deadEnd && node.failureReason && (
-        <div className="calm-card-failure truncate" title={node.failureReason}>
-          ✗ {node.failureReason}
-        </div>
+        <>
+          {/* Text above, pictures below — separated by an airy rule */}
+          <div className="calm-card-divider" />
+          <div className={`card-media count-${Math.min(thumbs.length, 3)} nodrag`}>
+            {thumbs.slice(0, 3).map((m, i) => (
+              <button
+                key={m.url}
+                className="card-media-item"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onPreviewMedia(thumbs, i)
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                title={m.label}
+              >
+                {m.kind === 'video' ? <video src={m.url} muted preload="metadata" /> : <img src={m.url} alt={m.label} loading="lazy" draggable={false} />}
+                {m.kind === 'video' && (
+                  <span className="card-media-play">
+                    <Play size={14} />
+                  </span>
+                )}
+                {i === 2 && thumbs.length > 3 && <span className="card-media-more">+{thumbs.length - 3}</span>}
+              </button>
+            ))}
+          </div>
+        </>
       )}
 
       <div className="calm-card-bottom">
@@ -558,8 +568,12 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     () => new Map(project.nodes.map((n) => [n.id, cardMediaItems(n, project.dirPath)])),
     [project.nodes, project.dirPath]
   )
+  // Real rendered card heights (kept up to date by React Flow) — the estimate is only a fallback
+  const measuredHeightsRef = useRef(new Map<string, number>())
   const heightOf = useCallback(
-    (n: ResearchNode) => RESEARCH_NODE_H + (showCardMedia ? cardMediaHeight(mediaByNode.get(n.id)?.length ?? 0) : 0),
+    (n: ResearchNode) =>
+      measuredHeightsRef.current.get(n.id) ??
+      RESEARCH_NODE_H + (showCardMedia ? cardMediaHeight(mediaByNode.get(n.id)?.length ?? 0) : 0),
     [showCardMedia, mediaByNode]
   )
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -784,6 +798,10 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   ])
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([])
+  useEffect(() => {
+    const m = measuredHeightsRef.current
+    for (const n of rfNodes) if (n.type === 'research' && n.measured?.height) m.set(n.id, n.measured.height)
+  }, [rfNodes])
   const lastSelectedRef = useRef<string | null | undefined>(undefined)
 
   // Sync without throwing away React Flow's measurements (which would hide every card for a frame)

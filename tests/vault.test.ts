@@ -82,7 +82,7 @@ describe('ids come from file / folder names', () => {
     const project = await loadProject(ctx, P)
     const child = project!.nodes.find((n) => n.id === 'n04-sim2real')!
     expect(child.parents).toEqual(['n03-tactile'])
-    expect(project!.canvas.positions['n03-tactile']).toEqual({ x: 430, y: 310 })
+    expect(project!.canvas.positions['n03-tactile']).toEqual({ x: 480, y: 520 })
     // Writing the child heals the reference on disk
     await patchNode(ctx, P, 'n04-sim2real', { set: { status: 'promising' } })
     expect(readFileSync(nodeFile('n04-sim2real'), 'utf-8')).toMatch(/- n03-tactile/)
@@ -171,7 +171,7 @@ describe('undo / redo only touches what the action changed', () => {
     expect(undo.conflicts).toEqual([])
     expect(readFileSync(f3, 'utf-8')).toMatch(/^owner: me$/m)
     expect(undo.project.nodes.find((n) => n.id === 'n04-sim2real')!.parents).toEqual(['n03-chunk-tactile'])
-    expect(undo.project.canvas.positions['n03-chunk-tactile']).toEqual({ x: 430, y: 310 })
+    expect(undo.project.canvas.positions['n03-chunk-tactile']).toEqual({ x: 480, y: 520 })
     await revertChange(ctx, P, undo.record)
     expect(existsSync(f3)).toBe(false)
   })
