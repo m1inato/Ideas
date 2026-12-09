@@ -3719,3 +3719,33 @@ button.crumb-title:hover {
   top: 56px;
   right: 24px;
 }
+
+/* Table rows: breathing room around the hover highlight.
+   Cells get 16px side padding and the table bleeds 16px outwards, so text stays aligned
+   with the masthead / tabs while the highlight extends beyond it with rounded ends. */
+.minimal-table-wrap {
+  margin-left: -16px;
+  margin-right: -16px;
+}
+.minimal-table thead th:first-child,
+.minimal-table tbody td:first-child {
+  padding-left: 16px;
+}
+.minimal-table thead th:last-child,
+.minimal-table tbody td:last-child {
+  padding-right: 16px;
+}
+.m-row:hover {
+  background: transparent;
+}
+.m-row:hover td {
+  background: hsl(var(--card) / 0.72);
+}
+.m-row:hover td:first-child {
+  border-top-left-radius: 10px;
+  border-bottom-left-radius: 10px;
+}
+.m-row:hover td:last-child {
+  border-top-right-radius: 10px;
+  border-bottom-right-radius: 10px;
+}
