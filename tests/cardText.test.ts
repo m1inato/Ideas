@@ -33,6 +33,14 @@ describe('card text summary', () => {
     expect(summarizeForCard('x'.repeat(1000), 7, 360)).toHaveLength(1)
   })
 
+  it('hides headings that have no content (empty template sections)', () => {
+    expect(summarizeForCard('## 假设与思路\n\n## 与 Agent 讨论要点\n\n## 实验记录与结论\n')).toEqual([])
+    expect(summarizeForCard('## 假设\n\n## 结论\n有效')).toEqual([
+      { kind: 'h', text: '结论' },
+      { kind: 'p', text: '有效' }
+    ])
+  })
+
   it('strips inline markdown', () => {
     expect(stripInline('*a* and **b** ~~c~~ <i>d</i>')).toBe('a and b c d')
   })

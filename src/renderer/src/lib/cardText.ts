@@ -65,5 +65,6 @@ export function summarizeForCard(body: string, maxBlocks = 7, maxChars = 360): C
     if (!ok) break
   }
   flush()
-  return blocks
+  // A heading with nothing under it (e.g. the empty template sections of a new node) is noise
+  return blocks.filter((b, i) => b.kind !== 'h' || (i + 1 < blocks.length && blocks[i + 1].kind !== 'h'))
 }

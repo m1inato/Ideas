@@ -1243,7 +1243,20 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       )}
 
       {contextMenu && (
-        <div className="ctx-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onClick={(e) => e.stopPropagation()}>
+        <div
+          className="ctx-menu"
+          ref={(el) => {
+            // Keep the menu inside the window (it used to spill over the dock / off-screen near the bottom)
+            if (!el) return
+            const r = el.getBoundingClientRect()
+            const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - r.width - 8))
+            const top = Math.max(48, Math.min(contextMenu.y, window.innerHeight - r.height - 8))
+            el.style.left = `${left}px`
+            el.style.top = `${top}px`
+          }}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
           {contextNode ? (
             <>
               <button

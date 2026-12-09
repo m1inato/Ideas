@@ -3724,6 +3724,7 @@ button.crumb-title:hover {
    Cells get 16px side padding and the table bleeds 16px outwards, so text stays aligned
    with the masthead / tabs while the highlight extends beyond it with rounded ends. */
 .minimal-table-wrap {
+  width: calc(100% + 32px);
   margin-left: -16px;
   margin-right: -16px;
 }
@@ -3859,4 +3860,33 @@ button.crumb-title:hover {
   font-weight: 700;
   line-height: 1;
   pointer-events: none;
+}
+
+/* Separators stay at text width (aligned with the tab bar) while the hover highlight bleeds out:
+   lines are drawn as background images inset by the 16px bleed on the outer cells. */
+.minimal-table thead th,
+.minimal-table tbody td {
+  border-bottom: none;
+  background-repeat: no-repeat;
+  background-position: left bottom;
+  background-size: 100% 1px;
+}
+.minimal-table thead th {
+  background-image: linear-gradient(hsl(var(--border) / 0.75), hsl(var(--border) / 0.75));
+}
+.minimal-table tbody td {
+  background-image: linear-gradient(hsl(var(--border) / 0.5), hsl(var(--border) / 0.5));
+}
+.minimal-table thead th:first-child,
+.minimal-table tbody td:first-child {
+  background-position: right bottom;
+  background-size: calc(100% - 16px) 1px;
+}
+.minimal-table thead th:last-child,
+.minimal-table tbody td:last-child {
+  background-size: calc(100% - 16px) 1px;
+}
+.m-row:hover td {
+  background-image: none;
+  background-color: hsl(var(--card) / 0.72);
 }
