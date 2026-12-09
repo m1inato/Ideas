@@ -1,85 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react'
-import * as monaco from 'monaco-editor'
-import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import JsonWorker from 'monaco-editor/language/json/json.worker.js?worker'
-import TsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker'
-import CssWorker from 'monaco-editor/language/css/css.worker.js?worker'
-import {
-  Check,
-  Columns2,
-  ExternalLink,
-  FileCode2,
-  GitBranch,
-  Rows2,
-  Save,
-  X
-} from 'lucide-react'
-import type { GitCommitDetail, GitFileVersions } from '../../../shared/types'
-
-// Configure Monaco workers for Vite + Electron once
-const g = globalThis as unknown as {
-  MonacoEnvironment?: { getWorker: (_moduleId: string, label: string) => Worker }
-}
-if (!g.MonacoEnvironment) {
-  g.MonacoEnvironment = {
-    getWorker(_moduleId: string, label: string) {
-      if (label === 'json') return new JsonWorker()
-      if (label === 'css' || label === 'scss' || label === 'less') return new CssWorker()
-      if (label === 'typescript' || label === 'javascript') return new TsWorker()
-      return new EditorWorker()
-    }
-  }
-}
-
-function detectLanguage(filePath: string): string {
-  const ext = filePath.split('.').pop()?.toLowerCase() || ''
-  const map: Record<string, string> = {
-    ts: 'typescript',
-    tsx: 'typescript',
-    js: 'javascript',
-    jsx: 'javascript',
-    mjs: 'javascript',
-    py: 'python',
-    json: 'json',
-    md: 'markdown',
-    yaml: 'yaml',
-    yml: 'yaml',
-    css: 'css',
-    html: 'html',
-    sh: 'shell',
-    zsh: 'shell',
-    bash: 'shell',
-    c: 'c',
-    h: 'cpp',
-    cpp: 'cpp',
-    cc: 'cpp',
-    cu: 'cpp',
-    rs: 'rust',
-    go: 'go',
-    toml: 'ini',
-    tex: 'plaintext',
-    xml: 'xml'
-  }
-  return map[ext] || 'plaintext'
-}
+import { Check, Columns2, ExternalLink, FileCode2, GitBranch, Rows2, Save, X } from 'lucide-react'
+import type { GitCommitDetail, GitCommitFile, GitFileVersions, RepoRef } from '../../../shared/types'
+import { errMsg } from '../lib/files'
+import { languageFor, monaco, monacoTheme } from '../lib/monaco'
 
 interface MonacoDiffModalProps {
-  repoPath: string
+  repo: RepoRef
+  /** Absolute path of the repository (for "open in VS Code") */
+  repoRoot: string
   commitHash: string
   onClose: () => void
   onSavedWorkingFile: () => void
   onToast: (msg: string) => void
 }
 
-export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
-  repoPath,
+export default function MonacoDiffModal({
+  repo,
+  repoRoot,
   commitHash,
   onClose,
   onSavedWorkingFile,
   onToast
-}) => {
+}: MonacoDiffModalProps): React.ReactElement {
   const [detail, setDetail] = useState<GitCommitDetail | null>(null)
-  const [selectedFile, setSelectedFile] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<GitCommitFile | null>(null)
   const [versions, setVersions] = useState<GitFileVersions | null>(null)
   const [compareMode, setCompareMode] = useState<'commit' | 'working'>('commit')
   const [sideBySide, setSideBySide] = useState(true)
@@ -88,62 +33,56 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null)
   const diffEditorRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null)
-  const modelsRef = useRef<{
-    orig?: monaco.editor.ITextModel
-    mod?: monaco.editor.ITextModel
-  }>({})
+  const modelsRef = useRef<{ orig?: monaco.editor.ITextModel; mod?: monaco.editor.ITextModel }>({})
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+  const closingRef = useRef(false)
 
-  // Load commit metadata & changed file list
   useEffect(() => {
     let cancelled = false
     window.ideas
-      .getGitCommitDetail(repoPath, commitHash)
+      .gitCommitDetail(repo, commitHash)
       .then((res) => {
         if (cancelled) return
         setDetail(res)
-        if (res.files.length > 0) setSelectedFile(res.files[0].path)
+        setSelected(res.files[0] ?? null)
       })
-      .catch(() => {
-        if (!cancelled) setDetail(null)
-      })
+      .catch((err) => !cancelled && setLoadError(errMsg(err, '读取提交失败')))
     return () => {
       cancelled = true
     }
-  }, [repoPath, commitHash])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commitHash, JSON.stringify(repo)])
 
-  // Load file contents when file changes
   useEffect(() => {
-    if (!selectedFile) {
+    if (!selected) {
       setVersions(null)
       return
     }
     let cancelled = false
     window.ideas
-      .getGitCommitFileVersions(repoPath, commitHash, selectedFile)
+      .gitFileVersions(repo, commitHash, selected.path, selected.origPath)
       .then((v) => {
         if (!cancelled) {
           setVersions(v)
           setDirty(false)
         }
       })
-      .catch(() => {
-        if (!cancelled) setVersions(null)
-      })
+      .catch(() => !cancelled && setVersions(null))
     return () => {
       cancelled = true
     }
-  }, [repoPath, commitHash, selectedFile])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commitHash, selected, JSON.stringify(repo)])
 
-  // Create Monaco DiffEditor once
   useEffect(() => {
     if (!containerRef.current) return
-    const isDark = document.documentElement.dataset.theme === 'dark'
     const editor = monaco.editor.createDiffEditor(containerRef.current, {
-      theme: isDark ? 'vs-dark' : 'vs',
+      theme: monacoTheme(),
       automaticLayout: true,
-      renderSideBySide: sideBySide,
+      renderSideBySide: true,
       originalEditable: false,
-      readOnly: compareMode === 'commit',
+      readOnly: true,
       minimap: { enabled: true },
       fontSize: 12.5,
       fontFamily: "'SF Mono', 'JetBrains Mono', Menlo, monospace",
@@ -152,7 +91,6 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
       renderIndicators: true
     })
     diffEditorRef.current = editor
-
     return () => {
       editor.setModel(null)
       modelsRef.current.orig?.dispose()
@@ -163,84 +101,87 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
     }
   }, [])
 
-  // Update options when toggles change
   useEffect(() => {
     const editor = diffEditorRef.current
     if (!editor) return
-    const editable = compareMode === 'working' && Boolean(versions?.fileExists)
     editor.updateOptions({
       renderSideBySide: sideBySide,
-      readOnly: !editable
+      readOnly: !(compareMode === 'working' && Boolean(versions?.fileExists) && !versions?.isBinary)
     })
-  }, [sideBySide, compareMode, versions?.fileExists])
+  }, [sideBySide, compareMode, versions])
 
-  // Update Monaco models when file versions or mode change
   useEffect(() => {
     const editor = diffEditorRef.current
-    if (!editor || !selectedFile || !versions) return
-
-    const lang = detectLanguage(selectedFile)
+    if (!editor || !selected || !versions || versions.isBinary) return
+    const lang = languageFor(selected.path)
     const leftText = compareMode === 'commit' ? versions.original : versions.modified
-    const rightText =
-      compareMode === 'commit'
-        ? versions.modified
-        : versions.workingTree !== null
-          ? versions.workingTree
-          : versions.modified
-
-    const prevOrig = modelsRef.current.orig
-    const prevMod = modelsRef.current.mod
-
-    const origModel = monaco.editor.createModel(leftText, lang)
-    const modModel = monaco.editor.createModel(rightText, lang)
-
-    editor.setModel({ original: origModel, modified: modModel })
-    prevOrig?.dispose()
-    prevMod?.dispose()
-    modelsRef.current = { orig: origModel, mod: modModel }
+    const rightText = compareMode === 'commit' ? versions.modified : (versions.workingTree ?? versions.modified)
+    const prev = modelsRef.current
+    const orig = monaco.editor.createModel(leftText, lang)
+    const mod = monaco.editor.createModel(rightText, lang)
+    editor.setModel({ original: orig, modified: mod })
+    prev.orig?.dispose()
+    prev.mod?.dispose()
+    modelsRef.current = { orig, mod }
     setDirty(false)
-
-    const disposable = modModel.onDidChangeContent(() => {
+    const sub = mod.onDidChangeContent(() => {
       if (compareMode === 'working') setDirty(true)
     })
+    return () => sub.dispose()
+  }, [selected, versions, compareMode])
 
-    return () => {
-      disposable.dispose()
-    }
-  }, [selectedFile, versions, compareMode])
-
-  const handleSaveWorking = async () => {
-    if (!selectedFile || compareMode !== 'working' || !modelsRef.current.mod) return
+  const handleSaveWorking = async (): Promise<boolean> => {
+    if (!selected || compareMode !== 'working' || !modelsRef.current.mod) return false
     setSaving(true)
     try {
-      const content = modelsRef.current.mod.getValue()
-      await window.ideas.writeRepoFile(repoPath, selectedFile, content)
+      await window.ideas.gitWriteFile(repo, selected.path, modelsRef.current.mod.getValue())
       setDirty(false)
       onSavedWorkingFile()
-      onToast(`已保存工作区文件：${selectedFile}`)
+      onToast(`已保存工作区文件：${selected.path}`)
+      return true
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '保存文件失败')
+      onToast(errMsg(err, '保存文件失败'))
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  const latestRef = useRef({ onClose, handleSaveWorking, compareMode, dirty })
-  latestRef.current = { onClose, handleSaveWorking, compareMode, dirty }
+  /** Ask before discarding edits made in "编辑工作区 Diff" mode. */
+  const confirmDiscard = async (): Promise<boolean> => {
+    if (!dirtyRef.current) return true
+    const choice = await window.ideas.confirm({
+      type: 'warning',
+      message: `「${selected?.path ?? ''}」有未保存的修改`,
+      buttons: ['保存', '不保存', '取消'],
+      defaultId: 0,
+      cancelId: 2
+    })
+    if (choice === 0) return handleSaveWorking()
+    return choice === 1
+  }
+
+  const requestClose = async (): Promise<void> => {
+    if (closingRef.current) return
+    closingRef.current = true
+    try {
+      if (await confirmDiscard()) onClose()
+    } finally {
+      closingRef.current = false
+    }
+  }
+
+  const latestRef = useRef({ requestClose, handleSaveWorking, compareMode })
+  latestRef.current = { requestClose, handleSaveWorking, compareMode }
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        latestRef.current.onClose()
-      } else if (
-        e.metaKey &&
-        e.key.toLowerCase() === 's' &&
-        latestRef.current.compareMode === 'working' &&
-        latestRef.current.dirty
-      ) {
+        void latestRef.current.requestClose()
+      } else if (e.metaKey && e.key.toLowerCase() === 's' && latestRef.current.compareMode === 'working' && dirtyRef.current) {
         e.preventDefault()
-        latestRef.current.handleSaveWorking()
+        void latestRef.current.handleSaveWorking()
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -248,24 +189,20 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
   }, [])
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => void requestClose()}>
       <div className="vscode-diff-modal" onClick={(e) => e.stopPropagation()}>
-        {/* VS Code-style Top Bar */}
         <div className="vscode-diff-header">
           <div className="vscode-diff-title">
             <GitBranch size={14} className="muted-icon" />
-            <span className="vscode-commit-subject truncate">
-              {detail?.subject || '加载提交中...'}
-            </span>
+            <span className="vscode-commit-subject truncate">{detail?.subject || loadError || '加载提交中...'}</span>
             <span className="mono-meta">{detail?.shortHash || commitHash.slice(0, 7)}</span>
             {detail && <span className="muted-text">· {detail.author}</span>}
           </div>
-
           <div className="vscode-diff-controls">
             <div className="segmented-control">
               <button
                 className={`seg-btn ${compareMode === 'commit' ? 'active' : ''}`}
-                onClick={() => setCompareMode('commit')}
+                onClick={async () => (await confirmDiscard()) && setCompareMode('commit')}
                 title="查看该次 Commit 相对于父提交的变更"
               >
                 Commit 变更
@@ -278,72 +215,57 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
                 编辑工作区 Diff
               </button>
             </div>
-
-            <button
-              className="btn btn-secondary btn-xs"
-              onClick={() => setSideBySide((v) => !v)}
-              title="切换并排 / 行内 Diff"
-            >
+            <button className="btn btn-secondary btn-xs" onClick={() => setSideBySide((v) => !v)} title="切换并排 / 行内 Diff">
               {sideBySide ? <Columns2 size={12} /> : <Rows2 size={12} />}
               {sideBySide ? '并排' : '行内'}
             </button>
-
             {compareMode === 'working' && (
-              <button
-                className="btn btn-primary btn-xs"
-                onClick={handleSaveWorking}
-                disabled={!dirty || saving || !versions?.fileExists}
-              >
+              <button className="btn btn-primary btn-xs" onClick={() => void handleSaveWorking()} disabled={!dirty || saving || !versions?.fileExists}>
                 {saving ? <Check size={12} /> : <Save size={12} />}
                 {saving ? '保存中...' : '保存文件 (⌘S)'}
               </button>
             )}
-
             <button
               className="btn btn-ghost btn-xs"
               onClick={async () => {
-                const target = selectedFile ? `${repoPath}/${selectedFile}` : repoPath
-                const ok = await window.ideas.openInVSCode(target)
-                if (!ok) onToast('未检测到 Visual Studio Code，已打开本地目录')
+                const target = selected ? `${repoRoot.replace(/\/+$/, '')}/${selected.path}` : repoRoot
+                const ok = await window.ideas.openInVSCode(target).catch(() => false)
+                if (!ok) onToast('未检测到 Visual Studio Code')
               }}
               title="在外部 VS Code 中打开此文件"
             >
               <ExternalLink size={12} />
               VS Code
             </button>
-
-            <button className="icon-btn" onClick={onClose} title="关闭 (Esc)">
+            <button className="icon-btn" onClick={() => void requestClose()} title="关闭 (Esc)">
               <X size={16} />
             </button>
           </div>
         </div>
 
-        {/* Body: Left File Explorer + Right Monaco DiffEditor */}
         <div className="vscode-diff-body">
           <div className="vscode-file-sidebar">
-            <div className="vscode-file-sidebar-title">
-              变更文件 ({detail?.files.length || 0})
-            </div>
+            <div className="vscode-file-sidebar-title">变更文件 ({detail?.files.length || 0})</div>
             <div className="vscode-file-list">
               {(detail?.files || []).map((f) => {
-                const isSel = selectedFile === f.path
+                const isSel = selected?.path === f.path
                 const parts = f.path.split('/')
                 const fileName = parts.pop() || f.path
-                const dirPath = parts.join('/')
                 return (
                   <button
-                    key={f.path}
+                    key={`${f.origPath ?? ''}>${f.path}`}
                     className={`vscode-file-item ${isSel ? 'selected' : ''}`}
-                    onClick={() => setSelectedFile(f.path)}
-                    title={f.path}
+                    onClick={async () => {
+                      if (isSel || !(await confirmDiscard())) return
+                      setSelected(f)
+                    }}
+                    title={f.origPath ? `${f.origPath} → ${f.path}` : f.path}
                   >
-                    <span className={`file-status-tag st-${f.status[0] || 'M'}`}>
-                      {f.status[0] || 'M'}
-                    </span>
+                    <span className={`file-status-tag st-${f.status[0] || 'M'}`}>{f.status[0] || 'M'}</span>
                     <FileCode2 size={12} className="muted-icon" />
                     <div className="vscode-file-name-wrap">
                       <div className="truncate">{fileName}</div>
-                      {dirPath && <div className="vscode-file-dir truncate">{dirPath}</div>}
+                      {parts.length > 0 && <div className="vscode-file-dir truncate">{parts.join('/')}</div>}
                     </div>
                     <div className="vscode-file-stats">
                       {f.additions !== undefined && <span className="diff-add">+{f.additions}</span>}
@@ -357,18 +279,18 @@ export const MonacoDiffModal: React.FC<MonacoDiffModalProps> = ({
 
           <div className="vscode-editor-stage">
             <div className="vscode-editor-subbar">
-              <span className="mono-meta truncate">
-                {selectedFile || '未选择文件'}
-              </span>
+              <span className="mono-meta truncate">{selected?.path || '未选择文件'}</span>
               <span className="muted-text">
-                {compareMode === 'commit'
-                  ? '左：父提交 (Parent)  |  右：本次提交 (只读)'
-                  : versions?.fileExists
-                    ? '左：该次提交  |  右：本地工作区文件（可直接编辑并 ⌘S 保存）'
-                    : '该文件在当前工作区不存在'}
+                {versions?.isBinary
+                  ? '二进制文件，无法显示文本 Diff'
+                  : compareMode === 'commit'
+                    ? '左：父提交 (Parent)  |  右：本次提交 (只读)'
+                    : versions?.fileExists
+                      ? '左：该次提交  |  右：本地工作区文件（可直接编辑并 ⌘S 保存）'
+                      : '该文件在当前工作区不存在'}
               </span>
             </div>
-            <div className="monaco-mount" ref={containerRef} />
+            <div className="monaco-mount" ref={containerRef} style={versions?.isBinary ? { visibility: 'hidden' } : undefined} />
           </div>
         </div>
       </div>

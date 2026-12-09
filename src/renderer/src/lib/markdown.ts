@@ -51,7 +51,10 @@ export function renderMarkdown(source: string, baseDir?: string): string {
   }
 
   return DOMPurify.sanitize(rawHtml, {
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|ideas-file|data):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+    // The hyphen must be escaped: an unescaped `.-:` is a character range that also covers `/` and digits,
+    // which made DOMPurify strip every relative link such as `configs/base.yaml`.
+    // (data: images are still allowed through DOMPurify's DATA_URI_TAGS.)
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|ideas-file):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
     ADD_TAGS: ['math', 'semantics', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'annotation'],
     ADD_ATTR: ['class', 'style', 'aria-hidden', 'encoding', 'data-rel-href']
   })

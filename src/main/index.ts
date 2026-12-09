@@ -1,21 +1,44 @@
 import { execFile } from 'node:child_process'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, net, protocol, shell } from 'electron'
-import { existsSync, watch, type FSWatcher } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { stat } from 'node:fs/promises'
+import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeTheme,
+  net,
+  session,
+  shell,
+  type IpcMainInvokeEvent,
+  type WebContents
+} from 'electron'
 import type {
   AppSettings,
-  CanvasState,
+  CanvasPatch,
+  CanvasViewport,
+  ChangeRecord,
+  ConfirmOptions,
   CreateNodeInput,
+  ExternalChange,
+  NodePatch,
+  PaperPatch,
   ProjectKind,
   ProjectStatus,
+  RepoRef,
   ResearchNode,
-  SavePaperIdeaInput
+  SavePaperIdeaInput,
+  ThemeMode
 } from '../shared/types'
-import { listDirectoryTree, readLocalTextFile, writeLocalTextFile } from './fsTree'
+import { compileBranchContext } from './context'
+import { registerFileProtocol, registerFileSchemePrivileges } from './fileProtocol'
+import { listDirectory, readLocalTextFile, searchFiles, writeLocalTextFile } from './fsTree'
+import { insideAnyRoot } from './fsutil'
 import {
-  checkoutRef,
-  commitAll,
+  checkoutBranch,
+  commitChanges,
   createBranchFrom,
   getGitCommitDetail,
   getGitCommitFileVersions,
@@ -23,87 +46,191 @@ import {
   initGitRepo,
   writeRepoFile
 } from './git'
-import { loadSettings, saveSettings } from './settings'
+import { getPaperSummary, importArxiv, importPdf, listPapers, patchPaper, savePaper, type PaperCtx } from './papers'
 import {
-  compileBranchContextMarkdown,
+  isRepoTrusted,
+  loadSettings,
+  migrateTrustedRepos,
+  saveSettings,
+  trustedRepos,
+  trustRepo
+} from './settings'
+import {
   createNode,
   createProject,
-  deleteNode,
+  deleteCanvasItems,
   deleteProject,
   ensureVault,
-  fetchArxivMetadata,
-  loadPapers,
-  loadProjects,
-  restoreProjectSnapshot,
-  saveCanvasState,
-  savePaperIdea,
-  saveProjectImageAsset,
-  updateNode,
-  updateProject
+  getProjectRepoPath,
+  importFileAsAsset,
+  listBoundRepoPaths,
+  listProjects,
+  loadProject,
+  patchNode,
+  revertChange,
+  saveNode,
+  saveProjectAsset,
+  setProjectRepo,
+  setViewport,
+  updateCanvas,
+  updateProject,
+  type VaultCtx
 } from './vault'
+import { startWatching } from './watcher'
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'ideas-file',
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true }
-  }
-])
+registerFileSchemePrivileges()
 
 let mainWindow: BrowserWindow | null = null
-let activeWatchers: FSWatcher[] = []
-let lastInternalWriteAt = 0
-let notifyTimer: ReturnType<typeof setTimeout> | null = null
+let stopWatching: (() => void) | null = null
 
-function markInternalWrite(): void {
-  lastInternalWriteAt = Date.now()
+/* ------------------------------------------------------------------ */
+/* Contexts                                                             */
+/* ------------------------------------------------------------------ */
+
+function vaultCtx(): VaultCtx {
+  return { vaultPath: loadSettings().vaultPath, trash: (p) => shell.trashItem(p), isRepoTrusted }
 }
 
-function scheduleExternalChangeNotify(): void {
-  if (Date.now() - lastInternalWriteAt < 700) return
-  if (notifyTimer) clearTimeout(notifyTimer)
-  notifyTimer = setTimeout(() => {
-    notifyTimer = null
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('vault:externalChanged')
-    }
-  }, 450)
-}
-
-function setupWatchers(): void {
-  for (const w of activeWatchers) {
-    try {
-      w.close()
-    } catch {
-      // ignore
-    }
-  }
-  activeWatchers = []
-
+function paperCtx(): PaperCtx {
   const s = loadSettings()
-  const targets = [s.vaultPath, join(s.shioriPath, 'papers')]
-  for (const dir of targets) {
-    if (!dir || !existsSync(dir)) continue
-    try {
-      const watcher = watch(dir, { recursive: true }, (_event, filename) => {
-        if (!filename) return
-        if (filename.includes('.git/') || filename === '.git' || filename.endsWith('.DS_Store')) {
-          return
-        }
-        scheduleExternalChangeNotify()
-      })
-      activeWatchers.push(watcher)
-    } catch {
-      // ignore unsupported watcher paths
-    }
-  }
+  // net.fetch goes through Chromium's network stack and therefore honours the macOS system proxy
+  return { vaultPath: s.vaultPath, shioriPath: s.shioriPath, fetch: (url, init) => net.fetch(url, init) }
 }
 
-function getWindowBg(settings: AppSettings): string {
-  const dark =
-    settings.theme === 'dark' || (settings.theme === 'system' && nativeTheme.shouldUseDarkColors)
-  if (settings.theme === 'sepia') return '#f6f1e7'
-  return dark ? '#131315' : '#fcfdfe'
+function allowedRoots(): string[] {
+  const s = loadSettings()
+  return [s.vaultPath, s.shioriPath, ...trustedRepos()]
 }
+
+function resolvedTheme(theme: ThemeMode): 'dark' | 'light' | 'sepia' {
+  if (theme === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  return theme
+}
+
+function windowBg(theme: ThemeMode): string {
+  const t = resolvedTheme(theme)
+  if (t === 'sepia') return '#f6f1e7'
+  return t === 'dark' ? '#131315' : '#fcfdfe'
+}
+
+/* ------------------------------------------------------------------ */
+/* Security                                                             */
+/* ------------------------------------------------------------------ */
+
+const rendererRoot = (): string => pathToFileURL(join(__dirname, '../renderer/')).href
+
+function isAppUrl(url: string): boolean {
+  if (!url) return false
+  const dev = process.env.ELECTRON_RENDERER_URL
+  if (dev && !app.isPackaged) {
+    try {
+      return new URL(url).origin === new URL(dev).origin
+    } catch {
+      return false
+    }
+  }
+  return url.startsWith(rendererRoot())
+}
+
+function openExternalSafely(url: string): void {
+  if (/^https?:\/\//i.test(url) || /^mailto:/i.test(url)) void shell.openExternal(url)
+}
+
+/** The window may only ever show the app itself; links open in the browser, drops are ignored. */
+function hardenWebContents(contents: WebContents): void {
+  contents.on('will-navigate', (event) => {
+    if (isAppUrl(event.url)) return
+    event.preventDefault()
+    openExternalSafely(event.url)
+  })
+  contents.on('will-redirect', (event) => {
+    if (!isAppUrl(event.url)) event.preventDefault()
+  })
+  contents.setWindowOpenHandler(({ url }) => {
+    openExternalSafely(url)
+    return { action: 'deny' }
+  })
+  contents.on('will-attach-webview', (event) => event.preventDefault())
+}
+
+function assertTrustedSender(event: IpcMainInvokeEvent): void {
+  const url = event.senderFrame?.url ?? ''
+  if (!isAppUrl(url)) throw new Error('拒绝来自非应用页面的请求')
+}
+
+type Handler = (...args: never[]) => unknown
+
+function handle(channel: string, fn: Handler): void {
+  ipcMain.handle(channel, (event, ...args: unknown[]) => {
+    assertTrustedSender(event)
+    return (fn as (...a: unknown[]) => unknown)(...args)
+  })
+}
+
+const OPENABLE = new Set([
+  '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.mp4', '.mov', '.m4v', '.webm',
+  '.md', '.markdown', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml', '.html', '.htm', '.ipynb',
+  '.docx', '.pptx', '.xlsx', '.key', '.pages', '.numbers', '.tex', '.bib', '.log'
+])
+
+/** Only documents / folders inside the vault, Shiori or an authorised code folder. */
+async function checkedPath(p: unknown, { openable = false } = {}): Promise<string> {
+  if (typeof p !== 'string' || !p) throw new Error('路径无效')
+  const real = await insideAnyRoot(p, allowedRoots())
+  if (!real) throw new Error('只能打开课题库、Shiori 或已授权代码目录中的文件')
+  if (openable) {
+    const st = await stat(real)
+    if (!st.isDirectory() && !OPENABLE.has(extname(real).toLowerCase())) {
+      throw new Error('出于安全考虑，不直接运行该类型的文件；请在 Finder 中查看')
+    }
+  }
+  return real
+}
+
+/* ------------------------------------------------------------------ */
+/* Repositories                                                         */
+/* ------------------------------------------------------------------ */
+
+async function codeRoot(projectId: unknown): Promise<string> {
+  if (typeof projectId !== 'string') throw new Error('非法课题 ID')
+  const repo = await getProjectRepoPath(vaultCtx(), projectId)
+  if (!repo) throw new Error('该课题尚未绑定代码目录')
+  if (!isRepoTrusted(repo)) throw new Error('该代码目录尚未在本机授权')
+  return repo
+}
+
+async function repoPathOf(ref: unknown): Promise<{ path: string; kind: 'vault' | 'code' }> {
+  const r = ref as RepoRef | undefined
+  if (r?.kind === 'vault') return { path: loadSettings().vaultPath, kind: 'vault' }
+  if (r?.kind === 'code') return { path: await codeRoot(r.projectId), kind: 'code' }
+  throw new Error('非法仓库引用')
+}
+
+/* ------------------------------------------------------------------ */
+/* Watching                                                             */
+/* ------------------------------------------------------------------ */
+
+function sendExternalChange(change: ExternalChange): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vault:externalChanged', change)
+}
+
+function restartWatchers(): void {
+  stopWatching?.()
+  const s = loadSettings()
+  stopWatching = startWatching(s.vaultPath, s.shioriPath, sendExternalChange)
+}
+
+let lastFocusSync = 0
+function syncOnFocus(): void {
+  // Cheap now (mtime-cached), but avoid hammering on rapid focus changes
+  if (Date.now() - lastFocusSync < 1500) return
+  lastFocusSync = Date.now()
+  sendExternalChange({ papers: true, projects: 'all' })
+}
+
+/* ------------------------------------------------------------------ */
+/* Window                                                               */
+/* ------------------------------------------------------------------ */
 
 function createWindow(): void {
   const settings = loadSettings()
@@ -115,298 +242,291 @@ function createWindow(): void {
     title: 'Ideas',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 13 },
-    backgroundColor: getWindowBg(settings),
+    backgroundColor: windowBg(settings.theme),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
-      contextIsolation: true
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      spellcheck: false,
+      additionalArguments: [`--ideas-theme=${resolvedTheme(settings.theme)}`]
     }
   })
-
   mainWindow.once('ready-to-show', () => mainWindow?.show())
-
-  mainWindow.on('focus', () => {
-    // Lightweight sync when returning from Shiori / VS Code / Terminal
-    scheduleExternalChangeNotify()
-  })
-
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url)
-    return { action: 'deny' }
-  })
-
-  if (process.env.ELECTRON_RENDERER_URL) {
-    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+  mainWindow.on('focus', syncOnFocus)
+  if (process.env.ELECTRON_RENDERER_URL && !app.isPackaged) {
+    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
-
   mainWindow.on('closed', () => {
     mainWindow = null
   })
 }
 
-function registerProtocols(): void {
-  // Safe read-only local asset loader (covers Shiori thumbnails, Vault media, local videos/images)
-  protocol.handle('ideas-file', (request) => {
-    try {
-      const url = new URL(request.url)
-      const filePath = decodeURIComponent(url.searchParams.get('path') || '')
-      if (!filePath) return new Response('Missing path', { status: 400 })
-      const resolved = resolve(filePath)
-      if (!existsSync(resolved)) return new Response('Not found', { status: 404 })
-      return net.fetch(pathToFileURL(resolved).toString())
-    } catch {
-      return new Response('Bad request', { status: 400 })
-    }
-  })
+/* ------------------------------------------------------------------ */
+/* IPC                                                                  */
+/* ------------------------------------------------------------------ */
+
+async function pickFolder(title: string, defaultPath?: string): Promise<string | null> {
+  const opts: Electron.OpenDialogOptions = { title, defaultPath, properties: ['openDirectory', 'createDirectory'] }
+  const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+  return res.canceled ? null : (res.filePaths[0] ?? null)
 }
 
 function registerIpc(): void {
-  ipcMain.handle('settings:get', () => loadSettings())
-  ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) => {
-    const next = saveSettings(patch)
-    ensureVault(next.vaultPath)
-    setupWatchers()
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBackgroundColor(getWindowBg(next))
-    }
+  // Settings — folders can only be changed through a native picker
+  handle('settings:get', () => loadSettings())
+  handle('settings:setTheme', async (theme: ThemeMode) => {
+    const next = await saveSettings({ theme })
+    mainWindow?.setBackgroundColor(windowBg(next.theme))
+    return next
+  })
+  handle('settings:pickVault', async (): Promise<AppSettings | null> => {
+    const folder = await pickFolder('选择 Markdown Vault 目录', loadSettings().vaultPath)
+    if (!folder) return null
+    const next = await saveSettings({ vaultPath: folder })
+    await ensureVault(vaultCtx())
+    await migrateTrustedRepos(await listBoundRepoPaths(vaultCtx()))
+    restartWatchers()
+    return next
+  })
+  handle('settings:pickShiori', async (): Promise<AppSettings | null> => {
+    const folder = await pickFolder('选择 Shiori 论文库目录', loadSettings().shioriPath)
+    if (!folder) return null
+    const next = await saveSettings({ shioriPath: folder })
+    restartWatchers()
     return next
   })
 
-  ipcMain.handle('dialog:pickFolder', async (_e, title?: string) => {
-    const res = await dialog.showOpenDialog(mainWindow!, {
-      title: title || '选择文件夹',
-      properties: ['openDirectory', 'createDirectory']
-    })
-    return res.canceled ? null : res.filePaths[0]
+  handle('dialog:confirm', async (opts: ConfirmOptions) => {
+    const buttons = Array.isArray(opts?.buttons) ? opts.buttons.map(String).slice(0, 4) : ['确定', '取消']
+    const options: Electron.MessageBoxOptions = {
+      type: opts?.type ?? 'question',
+      message: String(opts?.message ?? ''),
+      detail: opts?.detail ? String(opts.detail) : undefined,
+      buttons,
+      defaultId: Number.isInteger(opts?.defaultId) ? opts.defaultId : 0,
+      cancelId: Number.isInteger(opts?.cancelId) ? opts.cancelId : buttons.length - 1,
+      noLink: true
+    }
+    const res = mainWindow ? await dialog.showMessageBox(mainWindow, options) : await dialog.showMessageBox(options)
+    return res.response
   })
 
-  ipcMain.handle('dialog:pickMedia', async () => {
-    const res = await dialog.showOpenDialog(mainWindow!, {
-      title: '选择实验图片或视频附件',
+  // Shell
+  handle('shell:openPath', async (p: string) => {
+    const real = await checkedPath(p, { openable: true })
+    const err = await shell.openPath(real)
+    if (err) throw new Error(err)
+  })
+  handle('shell:showInFolder', async (p: string) => shell.showItemInFolder(await checkedPath(p)))
+  handle('shell:openExternal', (url: string) => openExternalSafely(String(url ?? '')))
+  handle('shell:openInVSCode', async (p: string) => {
+    const real = await checkedPath(p)
+    const run = (cmd: string, args: string[]): Promise<boolean> =>
+      new Promise((resolveRun) => execFile(cmd, args, (err) => resolveRun(!err)))
+    if (process.platform === 'darwin' && (await run('open', ['-a', 'Visual Studio Code', real]))) return true
+    return run('code', [real])
+  })
+  handle('clipboard:write', (text: string) => {
+    clipboard.writeText(String(text ?? ''))
+    return true
+  })
+  handle('clipboard:read', () => clipboard.readText())
+
+  // Papers
+  handle('papers:list', () => listPapers(paperCtx()))
+  handle('papers:getSummary', (id: string) => getPaperSummary(paperCtx(), String(id)))
+  handle('papers:save', (input: SavePaperIdeaInput, baseRev: string, force?: boolean) =>
+    savePaper(paperCtx(), input, String(baseRev ?? ''), Boolean(force))
+  )
+  handle('papers:patch', (id: string, patch: PaperPatch) => patchPaper(paperCtx(), String(id), patch ?? {}))
+  handle('papers:importArxiv', (raw: string) => importArxiv(paperCtx(), String(raw ?? '')))
+  handle('papers:importPdf', (bytes: Uint8Array, fileName: string) => importPdf(paperCtx(), bytes, String(fileName ?? '')))
+
+  // Projects
+  handle('projects:list', () => listProjects(vaultCtx()))
+  handle('projects:get', (id: string) => loadProject(vaultCtx(), String(id)))
+  handle(
+    'projects:create',
+    (input: { title: string; kind?: ProjectKind; coreIdea?: string; status?: ProjectStatus; papers?: string[] }) =>
+      createProject(vaultCtx(), {
+        title: String(input?.title ?? ''),
+        kind: input?.kind,
+        coreIdea: input?.coreIdea,
+        status: input?.status,
+        papers: input?.papers
+      })
+  )
+  handle(
+    'projects:update',
+    (id: string, patch: { title?: string; description?: string; coreIdea?: string; status?: ProjectStatus; papers?: string[]; tags?: string[] }) =>
+      updateProject(vaultCtx(), String(id), {
+        title: patch?.title,
+        description: patch?.description,
+        coreIdea: patch?.coreIdea,
+        status: patch?.status,
+        papers: patch?.papers,
+        tags: patch?.tags
+      })
+  )
+  handle('projects:bindRepo', async (id: string) => {
+    const project = await loadProject(vaultCtx(), String(id))
+    if (!project) throw new Error('课题不存在')
+    const folder = await pickFolder('选择实验代码 / 文档目录', project.gitRepoPath)
+    if (!folder) return null
+    await trustRepo(folder)
+    return setProjectRepo(vaultCtx(), project.id, folder)
+  })
+  handle('projects:trustRepo', async (id: string) => {
+    const project = await loadProject(vaultCtx(), String(id))
+    if (!project?.gitRepoPath) throw new Error('该课题未绑定代码目录')
+    const opts: Electron.MessageBoxOptions = {
+      type: 'warning',
+      message: '允许 Ideas 读写这个目录吗？',
+      detail: `${project.gitRepoPath}\n\n这个路径来自 project.yaml（可能由其他电脑同步或外部工具写入）。只有你确认后，Ideas 才会浏览、编辑和提交其中的文件。`,
+      buttons: ['允许', '取消'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true
+    }
+    const res = mainWindow ? await dialog.showMessageBox(mainWindow, opts) : await dialog.showMessageBox(opts)
+    if (res.response !== 0) return null
+    await trustRepo(project.gitRepoPath)
+    return loadProject(vaultCtx(), project.id)
+  })
+  handle('projects:unbindRepo', (id: string) => setProjectRepo(vaultCtx(), String(id), ''))
+  handle('projects:delete', async (id: string) => {
+    await deleteProject(vaultCtx(), String(id))
+    return true
+  })
+  handle('projects:saveAsset', (id: string, bytes: Uint8Array, ext: string, nameHint?: string) =>
+    saveProjectAsset(vaultCtx(), String(id), bytes, String(ext ?? 'png'), String(nameHint ?? ''))
+  )
+  handle('projects:pickMedia', async (id: string) => {
+    const opts: Electron.OpenDialogOptions = {
+      title: '选择实验图片、视频或文件附件（会复制到课题 assets/ 目录）',
       properties: ['openFile'],
       filters: [
-        { name: '媒体文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'webm'] },
+        { name: '媒体文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'mp4', 'mov', 'webm', 'm4v'] },
         { name: '所有文件', extensions: ['*'] }
       ]
-    })
-    return res.canceled ? null : res.filePaths[0]
-  })
-
-  ipcMain.handle('shell:openPath', (_e, filePath: string) => {
-    if (filePath && existsSync(filePath)) return shell.openPath(filePath)
-    return ''
-  })
-
-  ipcMain.handle('shell:showInFolder', (_e, filePath: string) => {
-    if (filePath && existsSync(filePath)) shell.showItemInFolder(filePath)
-  })
-
-  ipcMain.handle('shell:openExternal', (_e, url: string) => {
-    if (/^https?:/.test(url)) return shell.openExternal(url)
-    return Promise.resolve()
-  })
-
-  ipcMain.handle('clipboard:write', (_e, text: string) => {
-    clipboard.writeText(text)
-    return true
-  })
-
-  ipcMain.handle('clipboard:read', () => clipboard.readText())
-
-  // Papers & Shiori
-  ipcMain.handle('papers:list', () => {
-    const s = loadSettings()
-    return loadPapers(s.vaultPath, s.shioriPath)
-  })
-
-  ipcMain.handle('papers:saveIdea', (_e, input: SavePaperIdeaInput) => {
-    markInternalWrite()
-    const s = loadSettings()
-    return savePaperIdea(s.vaultPath, s.shioriPath, input)
-  })
-
-  ipcMain.handle('papers:fetchArxiv', (_e, rawInput: string) => fetchArxivMetadata(rawInput))
-
-  // Projects & Nodes
-  ipcMain.handle('projects:list', () => {
-    const s = loadSettings()
-    return loadProjects(s.vaultPath)
-  })
-
-  ipcMain.handle(
-    'projects:create',
-    (
-      _e,
-      input: {
-        title: string
-        kind?: ProjectKind
-        description?: string
-        coreIdea?: string
-        status?: ProjectStatus
-        papers?: string[]
-        tags?: string[]
-        gitRepoPath?: string
-      }
-    ) => {
-      markInternalWrite()
-      const s = loadSettings()
-      return createProject(s.vaultPath, input)
     }
-  )
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || !res.filePaths[0]) return null
+    return importFileAsAsset(vaultCtx(), String(id), res.filePaths[0])
+  })
 
-  ipcMain.handle(
-    'projects:update',
-    (
-      _e,
-      projectId: string,
-      patch: {
-        title?: string
-        description?: string
-        coreIdea?: string
-        status?: ProjectStatus
-        papers?: string[]
-        tags?: string[]
-        gitRepoPath?: string
-      }
-    ) => {
-      markInternalWrite()
-      const s = loadSettings()
-      return updateProject(s.vaultPath, projectId, patch)
+  // Nodes & canvas — every mutation returns the exact ChangeRecord used for undo / redo
+  handle('nodes:create', (input: CreateNodeInput) => createNode(vaultCtx(), input))
+  handle('nodes:patch', (projectId: string, nodeId: string, patch: NodePatch, label?: string) =>
+    patchNode(vaultCtx(), String(projectId), String(nodeId), patch ?? {}, label ? String(label) : undefined)
+  )
+  handle('nodes:save', (projectId: string, node: ResearchNode, baseRev: string, force?: boolean) =>
+    saveNode(vaultCtx(), String(projectId), node, String(baseRev ?? ''), Boolean(force))
+  )
+  handle('nodes:compileContext', async (projectId: string, nodeId: string) => {
+    const project = await loadProject(vaultCtx(), String(projectId))
+    if (!project) return { markdown: '', tokens: 0 }
+    return compileBranchContext(project, String(nodeId), await listPapers(paperCtx()))
+  })
+  handle('canvas:update', (projectId: string, patch: CanvasPatch, label?: string) =>
+    updateCanvas(vaultCtx(), String(projectId), patch ?? {}, label ? String(label) : undefined)
+  )
+  handle('canvas:setViewport', (projectId: string, viewport: CanvasViewport) => setViewport(vaultCtx(), String(projectId), viewport))
+  handle('canvas:deleteItems', (projectId: string, items: { nodeIds?: string[]; paperIds?: string[]; sectionIds?: string[] }) =>
+    deleteCanvasItems(vaultCtx(), String(projectId), items ?? {})
+  )
+  handle('history:revert', (projectId: string, record: ChangeRecord) => revertChange(vaultCtx(), String(projectId), record))
+
+  // Git — the renderer names a repository, never a path
+  handle('git:summary', async (ref: RepoRef, limit?: number) => {
+    if ((ref as RepoRef)?.kind === 'code') {
+      const projectId = (ref as { projectId: string }).projectId
+      const repo = await getProjectRepoPath(vaultCtx(), String(projectId))
+      if (!repo) return { isRepo: false, repoPath: '', branch: '', detached: false, headHash: '', headShortHash: '', branches: [], dirtyFiles: [], commits: [], error: '未绑定代码仓库' }
+      if (!isRepoTrusted(repo)) return { isRepo: false, repoPath: repo, branch: '', detached: false, headHash: '', headShortHash: '', branches: [], dirtyFiles: [], commits: [], error: '该目录尚未在本机授权', needsTrust: true }
     }
+    const { path } = await repoPathOf(ref)
+    return getGitRepoSummary(path, Number(limit) || 120)
+  })
+  handle('git:commitDetail', async (ref: RepoRef, hash: string) => getGitCommitDetail((await repoPathOf(ref)).path, String(hash)))
+  handle('git:fileVersions', async (ref: RepoRef, hash: string, filePath: string, origPath?: string) =>
+    getGitCommitFileVersions((await repoPathOf(ref)).path, String(hash), String(filePath), origPath ? String(origPath) : undefined)
   )
-
-  ipcMain.handle('projects:delete', (_e, projectId: string) => {
-    markInternalWrite()
-    const s = loadSettings()
-    deleteProject(s.vaultPath, projectId)
+  handle('git:init', async (ref: RepoRef) => {
+    const { path, kind } = await repoPathOf(ref)
+    await initGitRepo(path, kind === 'vault' ? ['.DS_Store', '*.tmp', '.ideas-trash/'] : undefined)
+    if (kind === 'vault') await commitChanges(path, 'Initial snapshot', 'all')
+    return getGitRepoSummary(path)
+  })
+  handle('git:commit', async (ref: RepoRef, message: string, files?: string[]) => {
+    const { path, kind } = await repoPathOf(ref)
+    if (kind === 'vault') return commitChanges(path, String(message ?? ''), 'all')
+    if (!Array.isArray(files)) throw new Error('请选择要提交的文件')
+    return commitChanges(path, String(message ?? ''), files.map(String))
+  })
+  handle('git:createBranch', async (ref: RepoRef, name: string, startPoint?: string) =>
+    createBranchFrom((await repoPathOf(ref)).path, String(name ?? ''), startPoint ? String(startPoint) : undefined)
+  )
+  handle('git:checkout', async (ref: RepoRef, branch: string) => checkoutBranch((await repoPathOf(ref)).path, String(branch ?? '')))
+  handle('git:writeFile', async (ref: RepoRef, relPath: string, content: string) => {
+    await writeRepoFile((await repoPathOf(ref)).path, String(relPath ?? ''), content)
     return true
   })
 
-  ipcMain.handle('canvas:save', (_e, projectId: string, canvas: CanvasState) => {
-    markInternalWrite()
-    const s = loadSettings()
-    saveCanvasState(s.vaultPath, projectId, canvas)
-    return true
-  })
-
-  ipcMain.handle(
-    'projects:saveImageAsset',
-    (_e, projectId: string, bytes: Uint8Array, ext?: string) => {
-      markInternalWrite()
-      const s = loadSettings()
-      return saveProjectImageAsset(s.vaultPath, projectId, bytes, ext)
-    }
-  )
-
-  ipcMain.handle(
-    'projects:restoreSnapshot',
-    (_e, projectId: string, nodes: ResearchNode[], canvas: CanvasState) => {
-      markInternalWrite()
-      const s = loadSettings()
-      return restoreProjectSnapshot(s.vaultPath, projectId, nodes, canvas)
-    }
-  )
-
-  ipcMain.handle('nodes:create', (_e, input: CreateNodeInput) => {
-    markInternalWrite()
-    const s = loadSettings()
-    return createNode(s.vaultPath, input)
-  })
-
-  ipcMain.handle('nodes:update', (_e, node: ResearchNode) => {
-    markInternalWrite()
-    const s = loadSettings()
-    return updateNode(s.vaultPath, node)
-  })
-
-  ipcMain.handle('nodes:delete', (_e, projectId: string, nodeId: string) => {
-    markInternalWrite()
-    const s = loadSettings()
-    deleteNode(s.vaultPath, projectId, nodeId)
-    return true
-  })
-
-  ipcMain.handle('nodes:compileContext', (_e, projectId: string, targetNodeId: string) => {
-    const s = loadSettings()
-    const projects = loadProjects(s.vaultPath)
-    const project = projects.find((p) => p.id === projectId)
-    if (!project) return ''
-    const papers = loadPapers(s.vaultPath, s.shioriPath)
-    return compileBranchContextMarkdown(project, targetNodeId, papers)
-  })
-
-  // Git (works for both Code Repo and Vault Repo)
-  ipcMain.handle('git:summary', (_e, repoPath: string, limit?: number) =>
-    getGitRepoSummary(repoPath, limit)
-  )
-
-  ipcMain.handle('git:commitDetail', (_e, repoPath: string, hash: string) =>
-    getGitCommitDetail(repoPath, hash)
-  )
-
-  ipcMain.handle('git:init', async (_e, repoPath: string) => {
-    await initGitRepo(repoPath)
-    return getGitRepoSummary(repoPath)
-  })
-
-  ipcMain.handle('git:commitAll', async (_e, repoPath: string, message: string) =>
-    commitAll(repoPath, message)
-  )
-
-  ipcMain.handle('git:createBranch', (_e, repoPath: string, branchName: string, startPoint?: string) =>
-    createBranchFrom(repoPath, branchName, startPoint)
-  )
-
-  ipcMain.handle('git:checkout', (_e, repoPath: string, ref: string) => checkoutRef(repoPath, ref))
-
-  ipcMain.handle('git:commitFileVersions', (_e, repoPath: string, hash: string, filePath: string) =>
-    getGitCommitFileVersions(repoPath, hash, filePath)
-  )
-
-  ipcMain.handle('git:writeRepoFile', (_e, repoPath: string, filePath: string, content: string) => {
-    writeRepoFile(repoPath, filePath, content)
-    return true
-  })
-
-  ipcMain.handle('shell:openInVSCode', (_e, targetPath: string) => {
-    return new Promise<boolean>((resolvePromise) => {
-      execFile('open', ['-a', 'Visual Studio Code', targetPath], (err) => {
-        resolvePromise(!err)
-      })
-    })
-  })
-
-  // Workspace Directory Tree & File Preview/Edit
-  ipcMain.handle('fs:listTree', (_e, rootPath: string, maxDepth?: number) =>
-    listDirectoryTree(rootPath, maxDepth)
-  )
-
-  ipcMain.handle('fs:readFile', (_e, rootPath: string, relPath: string) =>
-    readLocalTextFile(rootPath, relPath)
-  )
-
-  ipcMain.handle('fs:writeFile', (_e, rootPath: string, relPath: string, content: string) => {
-    writeLocalTextFile(rootPath, relPath, content)
+  // Files of a project's bound folder
+  handle('fs:listDir', async (projectId: string, relDir: string) => listDirectory(await codeRoot(projectId), String(relDir ?? '')))
+  handle('fs:search', async (projectId: string, query: string) => searchFiles(await codeRoot(projectId), String(query ?? '')))
+  handle('fs:readFile', async (projectId: string, relPath: string) => readLocalTextFile(await codeRoot(projectId), String(relPath ?? '')))
+  handle('fs:writeFile', async (projectId: string, relPath: string, content: string) => {
+    await writeLocalTextFile(await codeRoot(projectId), String(relPath ?? ''), content)
     return true
   })
 }
 
-app.whenReady().then(() => {
-  const s = loadSettings()
-  ensureVault(s.vaultPath)
-  registerProtocols()
-  registerIpc()
-  setupWatchers()
-  createWindow()
+/* ------------------------------------------------------------------ */
+/* Lifecycle                                                            */
+/* ------------------------------------------------------------------ */
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+if (!app.requestSingleInstanceLock()) {
+  // Two instances writing the same Markdown files would race each other
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
   })
-})
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+  app.on('web-contents-created', (_event, contents) => hardenWebContents(contents))
+
+  app.whenReady().then(async () => {
+    const allowedPermissions = new Set(['fullscreen', 'clipboard-sanitized-write'])
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(allowedPermissions.has(permission)))
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowedPermissions.has(permission))
+
+    await ensureVault(vaultCtx())
+    await migrateTrustedRepos(await listBoundRepoPaths(vaultCtx()))
+    registerFileProtocol(allowedRoots)
+    registerIpc()
+    restartWatchers()
+    createWindow()
+
+    nativeTheme.on('updated', () => {
+      const s = loadSettings()
+      if (s.theme === 'system') mainWindow?.setBackgroundColor(windowBg(s.theme))
+    })
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+}
