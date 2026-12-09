@@ -3834,3 +3834,29 @@ button.crumb-title:hover {
 .card-media.count-1 .card-media-item {
   height: 176px;
 }
+
+/* Connection handles: input side hidden (it snaps), output side is a "+" knob */
+.calm-card .target-handle:not(.connectingto) {
+  opacity: 0 !important;
+}
+.calm-card .source-handle {
+  width: 18px !important;
+  height: 18px !important;
+  background: hsl(var(--primary)) !important;
+  border: 2px solid hsl(var(--card)) !important;
+  box-shadow: var(--shadow-sm);
+  cursor: crosshair;
+}
+.calm-card .source-handle::after {
+  content: '+';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: hsl(var(--primary-foreground));
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}

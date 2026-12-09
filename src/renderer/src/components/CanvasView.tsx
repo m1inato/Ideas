@@ -11,6 +11,7 @@ import {
   SelectionMode,
   useNodesState,
   useReactFlow,
+  useUpdateNodeInternals,
   useViewport,
   type Connection,
   type Edge,
@@ -102,7 +103,7 @@ interface SectionCardData extends Record<string, unknown> {
 const SECTION_COLORS: CanvasSection['color'][] = ['neutral', 'blue', 'green', 'amber', 'purple']
 
 
-const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, selected }) => {
+const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ id, data, selected }) => {
   const {
     node,
     isInLineage,
@@ -149,6 +150,9 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
 
   const targetPos = direction === 'LR' ? Position.Left : Position.Top
   const sourcePos = direction === 'LR' ? Position.Right : Position.Bottom
+  // Handles moved (left/right ↔ top/bottom): React Flow must re-measure them or edges keep the old sides
+  const updateNodeInternals = useUpdateNodeInternals()
+  useEffect(() => updateNodeInternals(id), [direction, id, updateNodeInternals])
   const thumbs = showMedia ? media : []
   // With thumbnails the text block stays compact; without them the card shows more of the note
   const textBlocks = useMemo(
@@ -166,7 +170,8 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
         if (!isInlineEditing) onEdit(node.id)
       }}
     >
-      <Handle type="target" position={targetPos} className="rf-handle subtle-handle" />
+      {/* Input side: invisible, snaps when a connection is dragged near the card */}
+      <Handle type="target" position={targetPos} className="rf-handle target-handle" />
 
       <div className="calm-card-head">
         <button
@@ -356,14 +361,17 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
         </button>
       )}
 
-      <Handle type="source" position={sourcePos} className="rf-handle subtle-handle" />
+      {/* Output side: a "+" to drag a new link or child from */}
+      <Handle type="source" position={sourcePos} className="rf-handle subtle-handle source-handle" title="拖出连线到其他卡片，或拖到空白处新建子节点" />
     </div>
   )
 }
 
-const PaperNodeCard: React.FC<NodeProps<Node<PaperCardData>>> = ({ data, selected }) => {
+const PaperNodeCard: React.FC<NodeProps<Node<PaperCardData>>> = ({ id, data, selected }) => {
   const { paper, isInLineage, hasFocus, direction, onOpenPaper, onUnpin } = data
   const sourcePos = direction === 'LR' ? Position.Right : Position.Bottom
+  const updateNodeInternals = useUpdateNodeInternals()
+  useEffect(() => updateNodeInternals(id), [direction, id, updateNodeInternals])
   return (
     <div
       className={['calm-paper-card', selected ? 'is-selected' : '', hasFocus && !isInLineage ? 'is-dimmed' : ''].join(' ')}
@@ -1210,6 +1218,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         panOnScroll
         zoomOnPinch
         zoomOnDoubleClick={false}
+        connectionRadius={56}
         selectionOnDrag
         selectionMode={SelectionMode.Partial}
         panOnDrag={[1, 2]}
