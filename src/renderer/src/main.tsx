@@ -6,6 +6,12 @@ import '@fontsource/cormorant-garamond/500-italic.css'
 import 'katex/dist/katex.min.css'
 import './styles/app.css'
 import { App } from './App'
+import { installDropGuard, installGlobalLinkHandler } from './lib/links'
+
+// Theme resolved by the main process — applied before the first React render (no flash)
+document.documentElement.dataset.theme = window.ideas.initialTheme
+installGlobalLinkHandler()
+installDropGuard()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

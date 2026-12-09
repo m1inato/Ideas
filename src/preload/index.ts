@@ -1,136 +1,129 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
-  CanvasState,
+  BranchContext,
+  CanvasPatch,
+  CanvasViewport,
+  ChangeRecord,
+  ConfirmOptions,
   CreateNodeInput,
+  CreateNodeResult,
+  ExternalChange,
   FileTreeNode,
   GitCommitDetail,
   GitFileVersions,
   GitRepoSummary,
+  ImportPaperResult,
+  ListDirResult,
+  MediaAttachment,
+  MutationResult,
+  NodePatch,
+  PaperPatch,
   PaperRecord,
   ProjectKind,
   ProjectRecord,
   ProjectStatus,
+  RepoRef,
   ResearchNode,
-  SavePaperIdeaInput
+  RevertResult,
+  SaveNodeResult,
+  SavePaperIdeaInput,
+  SavePaperResult,
+  ThemeMode
 } from '../shared/types'
 
+const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> => ipcRenderer.invoke(channel, ...args) as Promise<T>
+
+const themeArg = process.argv.find((a) => a.startsWith('--ideas-theme='))
+const initialTheme = (themeArg ? themeArg.slice('--ideas-theme='.length) : 'dark') as 'dark' | 'light' | 'sepia'
+
 export const ideasApi = {
-  getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
-  saveSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
-    ipcRenderer.invoke('settings:save', patch),
+  /** Theme resolved by the main process before the first paint (no dark flash for light users) */
+  initialTheme,
 
-  pickFolder: (title?: string): Promise<string | null> =>
-    ipcRenderer.invoke('dialog:pickFolder', title),
-  pickMedia: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickMedia'),
+  // Settings
+  getSettings: () => invoke<AppSettings>('settings:get'),
+  setTheme: (theme: ThemeMode) => invoke<AppSettings>('settings:setTheme', theme),
+  setShowCardMedia: (value: boolean) => invoke<AppSettings>('settings:setShowCardMedia', value),
+  pickVault: () => invoke<AppSettings | null>('settings:pickVault'),
+  pickShiori: () => invoke<AppSettings | null>('settings:pickShiori'),
 
-  openPath: (filePath: string): Promise<string> => ipcRenderer.invoke('shell:openPath', filePath),
-  showInFolder: (filePath: string): Promise<void> =>
-    ipcRenderer.invoke('shell:showInFolder', filePath),
-  openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:openExternal', url),
-  copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('clipboard:write', text),
-  readClipboard: (): Promise<string> => ipcRenderer.invoke('clipboard:read'),
+  // Native dialogs
+  confirm: (opts: ConfirmOptions) => invoke<number>('dialog:confirm', opts),
 
-  listPapers: (): Promise<PaperRecord[]> => ipcRenderer.invoke('papers:list'),
-  savePaperIdea: (input: SavePaperIdeaInput): Promise<PaperRecord> =>
-    ipcRenderer.invoke('papers:saveIdea', input),
-  fetchArxiv: (
-    rawInput: string
-  ): Promise<{
-    id: string
-    title: string
-    authors: string[]
-    year: string
-    arxiv: string
-    abstract: string
-  }> => ipcRenderer.invoke('papers:fetchArxiv', rawInput),
+  // Shell & clipboard
+  openPath: (absPath: string) => invoke<void>('shell:openPath', absPath),
+  showInFolder: (absPath: string) => invoke<void>('shell:showInFolder', absPath),
+  openExternal: (url: string) => invoke<void>('shell:openExternal', url),
+  openInVSCode: (absPath: string) => invoke<boolean>('shell:openInVSCode', absPath),
+  copyText: (text: string) => invoke<boolean>('clipboard:write', text),
+  readClipboard: () => invoke<string>('clipboard:read'),
 
-  listProjects: (): Promise<ProjectRecord[]> => ipcRenderer.invoke('projects:list'),
-  createProject: (input: {
-    title: string
-    kind?: ProjectKind
-    description?: string
-    coreIdea?: string
-    status?: ProjectStatus
-    papers?: string[]
-    tags?: string[]
-    gitRepoPath?: string
-  }): Promise<ProjectRecord> => ipcRenderer.invoke('projects:create', input),
+  // Papers
+  listPapers: () => invoke<PaperRecord[]>('papers:list'),
+  getPaperSummary: (paperId: string) => invoke<string | null>('papers:getSummary', paperId),
+  savePaper: (input: SavePaperIdeaInput, baseRev: string, force = false) =>
+    invoke<SavePaperResult>('papers:save', input, baseRev, force),
+  patchPaper: (paperId: string, patch: PaperPatch) => invoke<PaperRecord>('papers:patch', paperId, patch),
+  importArxiv: (raw: string) => invoke<ImportPaperResult>('papers:importArxiv', raw),
+  importPdf: (bytes: Uint8Array, fileName: string) => invoke<ImportPaperResult>('papers:importPdf', bytes, fileName),
+
+  // Projects
+  listProjects: () => invoke<ProjectRecord[]>('projects:list'),
+  getProject: (projectId: string) => invoke<ProjectRecord | null>('projects:get', projectId),
+  createProject: (input: { title: string; kind?: ProjectKind; coreIdea?: string; status?: ProjectStatus; papers?: string[] }) =>
+    invoke<ProjectRecord>('projects:create', input),
   updateProject: (
     projectId: string,
-    patch: {
-      title?: string
-      description?: string
-      coreIdea?: string
-      status?: ProjectStatus
-      papers?: string[]
-      tags?: string[]
-      gitRepoPath?: string
-    }
-  ): Promise<ProjectRecord> => ipcRenderer.invoke('projects:update', projectId, patch),
-  deleteProject: (projectId: string): Promise<boolean> =>
-    ipcRenderer.invoke('projects:delete', projectId),
+    patch: { title?: string; description?: string; coreIdea?: string; status?: ProjectStatus; papers?: string[]; tags?: string[] }
+  ) => invoke<ProjectRecord>('projects:update', projectId, patch),
+  bindRepo: (projectId: string) => invoke<ProjectRecord | null>('projects:bindRepo', projectId),
+  trustRepo: (projectId: string) => invoke<ProjectRecord | null>('projects:trustRepo', projectId),
+  unbindRepo: (projectId: string) => invoke<ProjectRecord>('projects:unbindRepo', projectId),
+  deleteProject: (projectId: string) => invoke<boolean>('projects:delete', projectId),
+  saveProjectAsset: (projectId: string, bytes: Uint8Array, ext: string, nameHint?: string) =>
+    invoke<string>('projects:saveAsset', projectId, bytes, ext, nameHint),
+  pickMediaAsset: (projectId: string) => invoke<MediaAttachment | null>('projects:pickMedia', projectId),
 
-  saveCanvas: (projectId: string, canvas: CanvasState): Promise<boolean> =>
-    ipcRenderer.invoke('canvas:save', projectId, canvas),
-  saveProjectImageAsset: (
-    projectId: string,
-    bytes: Uint8Array,
-    ext?: string
-  ): Promise<string> => ipcRenderer.invoke('projects:saveImageAsset', projectId, bytes, ext),
-  restoreProjectSnapshot: (
-    projectId: string,
-    nodes: ResearchNode[],
-    canvas: CanvasState
-  ): Promise<ProjectRecord> =>
-    ipcRenderer.invoke('projects:restoreSnapshot', projectId, nodes, canvas),
+  // Nodes & canvas (all return the ChangeRecord used for undo / redo)
+  createNode: (input: CreateNodeInput) => invoke<CreateNodeResult>('nodes:create', input),
+  patchNode: (projectId: string, nodeId: string, patch: NodePatch, label?: string) =>
+    invoke<MutationResult>('nodes:patch', projectId, nodeId, patch, label),
+  saveNode: (projectId: string, node: ResearchNode, baseRev: string, force = false) =>
+    invoke<SaveNodeResult>('nodes:save', projectId, node, baseRev, force),
+  compileBranchContext: (projectId: string, nodeId: string) => invoke<BranchContext>('nodes:compileContext', projectId, nodeId),
+  updateCanvas: (projectId: string, patch: CanvasPatch, label?: string) =>
+    invoke<MutationResult>('canvas:update', projectId, patch, label),
+  setViewport: (projectId: string, viewport: CanvasViewport) => invoke<void>('canvas:setViewport', projectId, viewport),
+  deleteCanvasItems: (projectId: string, items: { nodeIds?: string[]; paperIds?: string[]; sectionIds?: string[] }) =>
+    invoke<MutationResult>('canvas:deleteItems', projectId, items),
+  revertChange: (projectId: string, record: ChangeRecord) => invoke<RevertResult>('history:revert', projectId, record),
 
-  createNode: (input: CreateNodeInput): Promise<ResearchNode> =>
-    ipcRenderer.invoke('nodes:create', input),
-  updateNode: (node: ResearchNode): Promise<ResearchNode> =>
-    ipcRenderer.invoke('nodes:update', node),
-  deleteNode: (projectId: string, nodeId: string): Promise<boolean> =>
-    ipcRenderer.invoke('nodes:delete', projectId, nodeId),
-  compileBranchContext: (projectId: string, targetNodeId: string): Promise<string> =>
-    ipcRenderer.invoke('nodes:compileContext', projectId, targetNodeId),
+  // Git (by repository reference, never by raw path)
+  gitSummary: (ref: RepoRef, limit?: number) => invoke<GitRepoSummary>('git:summary', ref, limit),
+  gitCommitDetail: (ref: RepoRef, hash: string) => invoke<GitCommitDetail>('git:commitDetail', ref, hash),
+  gitFileVersions: (ref: RepoRef, hash: string, filePath: string, origPath?: string) =>
+    invoke<GitFileVersions>('git:fileVersions', ref, hash, filePath, origPath),
+  gitInit: (ref: RepoRef) => invoke<GitRepoSummary>('git:init', ref),
+  gitCommit: (ref: RepoRef, message: string, files?: string[]) =>
+    invoke<{ committed: boolean; output: string }>('git:commit', ref, message, files),
+  gitCreateBranch: (ref: RepoRef, name: string, startPoint?: string) => invoke<string>('git:createBranch', ref, name, startPoint),
+  gitCheckout: (ref: RepoRef, branch: string) => invoke<string>('git:checkout', ref, branch),
+  gitWriteFile: (ref: RepoRef, relPath: string, content: string) => invoke<boolean>('git:writeFile', ref, relPath, content),
 
-  getGitSummary: (repoPath: string, limit?: number): Promise<GitRepoSummary> =>
-    ipcRenderer.invoke('git:summary', repoPath, limit),
-  getGitCommitDetail: (repoPath: string, hash: string): Promise<GitCommitDetail> =>
-    ipcRenderer.invoke('git:commitDetail', repoPath, hash),
-  initGitRepo: (repoPath: string): Promise<GitRepoSummary> =>
-    ipcRenderer.invoke('git:init', repoPath),
-  commitAll: (repoPath: string, message: string): Promise<{ committed: boolean; output: string }> =>
-    ipcRenderer.invoke('git:commitAll', repoPath, message),
-  createGitBranch: (repoPath: string, branchName: string, startPoint?: string): Promise<string> =>
-    ipcRenderer.invoke('git:createBranch', repoPath, branchName, startPoint),
-  checkoutGitRef: (repoPath: string, ref: string): Promise<string> =>
-    ipcRenderer.invoke('git:checkout', repoPath, ref),
-  getGitCommitFileVersions: (
-    repoPath: string,
-    hash: string,
-    filePath: string
-  ): Promise<GitFileVersions> =>
-    ipcRenderer.invoke('git:commitFileVersions', repoPath, hash, filePath),
-  writeRepoFile: (repoPath: string, filePath: string, content: string): Promise<boolean> =>
-    ipcRenderer.invoke('git:writeRepoFile', repoPath, filePath, content),
-  openInVSCode: (targetPath: string): Promise<boolean> =>
-    ipcRenderer.invoke('shell:openInVSCode', targetPath),
+  // Files in a project's bound folder
+  listDir: (projectId: string, relDir = '') => invoke<ListDirResult>('fs:listDir', projectId, relDir),
+  searchFiles: (projectId: string, query: string) => invoke<FileTreeNode[]>('fs:search', projectId, query),
+  readRepoFile: (projectId: string, relPath: string) =>
+    invoke<{ content: string; isBinary: boolean; size: number; tooLarge?: boolean }>('fs:readFile', projectId, relPath),
+  writeRepoFile: (projectId: string, relPath: string, content: string) => invoke<boolean>('fs:writeFile', projectId, relPath, content),
 
-  listDirTree: (rootPath: string, maxDepth?: number): Promise<FileTreeNode[]> =>
-    ipcRenderer.invoke('fs:listTree', rootPath, maxDepth),
-  readLocalFile: (
-    rootPath: string,
-    relPath: string
-  ): Promise<{ content: string; isBinary: boolean; size: number; tooLarge?: boolean }> =>
-    ipcRenderer.invoke('fs:readFile', rootPath, relPath),
-  writeLocalFile: (rootPath: string, relPath: string, content: string): Promise<boolean> =>
-    ipcRenderer.invoke('fs:writeFile', rootPath, relPath, content),
-
-  onExternalChange: (cb: () => void): (() => void) => {
-    const handler = () => cb()
+  onExternalChange: (cb: (change: ExternalChange) => void): (() => void) => {
+    const handler = (_e: unknown, change: ExternalChange): void => cb(change)
     ipcRenderer.on('vault:externalChanged', handler)
-    return () => ipcRenderer.removeListener('vault:externalChanged', handler)
+    return () => {
+      ipcRenderer.removeListener('vault:externalChanged', handler)
+    }
   },
 
   fileUrl: (absPath: string): string => `ideas-file://local/?path=${encodeURIComponent(absPath)}`

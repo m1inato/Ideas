@@ -1,53 +1,56 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowLeft,
-  FolderOpen,
-  Moon,
-  PanelRight,
-  Settings,
-  Sun,
-  X
-} from 'lucide-react'
+import { ArrowLeft, FolderOpen, Moon, PanelRight, Search, Settings, Sun, X } from 'lucide-react'
+import { formatTokens } from '../../shared/tokens'
 import type {
   AppSettings,
   CanvasNodePosition,
-  CanvasState,
+  CanvasPatch,
+  CanvasViewport,
+  ChangeRecord,
   GitRepoSummary,
   MainViewMode,
-  PaperIdeaFields,
+  MediaAttachment,
+  MutationResult,
+  NodePatch,
+  PaperPatch,
   PaperRecord,
   ProjectKind,
   ProjectRecord,
   ProjectStatus,
+  RepoRef,
   ResearchNode,
+  SavePaperIdeaInput,
   ThemeMode
 } from '../../shared/types'
 import { CanvasView } from './components/CanvasView'
 import { CardEditorModal } from './components/CardEditorModal'
 import { GitSidebar } from './components/GitSidebar'
+import { GlobalSearch } from './components/GlobalSearch'
 import { IdeaTableView } from './components/IdeaTableView'
 import { PaperDetailDrawer } from './components/PaperDetailDrawer'
+import { errMsg, extOf, fileBytes, imageExt, isImageFile, isPdfFile, isVideoFile } from './lib/files'
 
-interface CanvasSnapshot {
-  nodes: ResearchNode[]
-  canvas: CanvasState
-}
+const SIDEBAR_WIDTH_KEY = 'ideas.gitSidebarWidth'
 
-function cloneSnapshot(project: ProjectRecord): CanvasSnapshot {
-  return {
-    nodes: structuredClone(project.nodes),
-    canvas: structuredClone(project.canvas)
-  }
+function resolveTheme(theme: ThemeMode): 'dark' | 'light' | 'sepia' {
+  if (theme !== 'system') return theme
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
 function applyTheme(theme: ThemeMode): void {
-  if (theme === 'system') {
-    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-  } else {
-    document.documentElement.dataset.theme = theme
+  document.documentElement.dataset.theme = resolveTheme(theme)
+}
+
+function readStoredWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    return Number.isFinite(v) && v >= 270 && v <= 620 ? v : 310
+  } catch {
+    return 310
   }
 }
+
+const hasChanges = (r: ChangeRecord): boolean => r.nodes.length > 0 || Boolean(r.canvas)
 
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null)
@@ -58,168 +61,145 @@ export const App: React.FC = () => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null)
   const [inlineEditNodeId, setInlineEditNodeId] = useState<string | null>(null)
-  const [canvasPaperId, setCanvasPaperId] = useState<string | null>(null)
+  const [openPaperId, setOpenPaperId] = useState<string | null>(null)
   const [sidebarOverlayOpen, setSidebarOverlayOpen] = useState(false)
-
   const [codeGit, setCodeGit] = useState<GitRepoSummary | null>(null)
   const [vaultGit, setVaultGit] = useState<GitRepoSummary | null>(null)
-  const [focusCommitHash, setFocusCommitHash] = useState<string | null>(null)
-
+  const [focusCommit, setFocusCommit] = useState<{ hash: string; nonce: number } | null>(null)
+  const [focusNode, setFocusNode] = useState<{ nodeId: string; nonce: number } | null>(null)
   const [gitSidebarOpen, setGitSidebarOpen] = useState(true)
-  const [gitSidebarWidth, setGitSidebarWidth] = useState(310)
+  const [gitSidebarWidth, setGitSidebarWidth] = useState(readStoredWidth)
   const [showSettings, setShowSettings] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
+  const [showSearch, setShowSearch] = useState(false)
+  const [renamingTitle, setRenamingTitle] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
 
-  // Per-project Undo / Redo stacks for Canvas operations (⌘Z / ⇧⌘Z)
-  const historyRef = useRef<
-    Record<string, { past: CanvasSnapshot[]; future: CanvasSnapshot[] }>
-  >({})
+  // Undo / redo: exact change records per project (never whole-project snapshots)
+  const historyRef = useRef<Record<string, { past: ChangeRecord[]; future: ChangeRecord[] }>>({})
+  const historyBusyRef = useRef(false)
   const [, setHistoryVersion] = useState(0)
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-  }, [])
+  const showToast = useCallback((msg: string) => setToast({ msg, id: Date.now() + Math.random() }), [])
+  const fail = useCallback((err: unknown, fallback?: string) => showToast(errMsg(err, fallback)), [showToast])
 
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(null), 2000)
+    const t = setTimeout(() => setToast(null), Math.min(6000, 2000 + toast.msg.length * 40))
     return () => clearTimeout(t)
   }, [toast])
+
+  useEffect(() => {
+    const onToast = (e: Event): void => showToast((e as CustomEvent<string>).detail)
+    window.addEventListener('ideas:toast', onToast)
+    return () => window.removeEventListener('ideas:toast', onToast)
+  }, [showToast])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(gitSidebarWidth))
+    } catch {
+      // storage unavailable — width just won't be remembered
+    }
+  }, [gitSidebarWidth])
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
     [projects, activeProjectId]
   )
+  const selectedNode = useMemo(() => activeProject?.nodes.find((n) => n.id === selectedNodeId) || null, [activeProject, selectedNodeId])
+  const editingNode = useMemo(() => activeProject?.nodes.find((n) => n.id === editingNodeId) || null, [activeProject, editingNodeId])
+  const openPaper = useMemo(() => (openPaperId ? papers.find((p) => p.id === openPaperId) || null : null), [papers, openPaperId])
 
-  const selectedNode = useMemo(
-    () => activeProject?.nodes.find((n) => n.id === selectedNodeId) || null,
-    [activeProject, selectedNodeId]
-  )
+  const anyModalOpen = Boolean(editingNodeId || showSettings || sidebarOverlayOpen || openPaperId || showSearch)
 
-  const editingNode = useMemo(
-    () => activeProject?.nodes.find((n) => n.id === editingNodeId) || null,
-    [activeProject, editingNodeId]
-  )
-
-  const canvasOpenPaper = useMemo(
-    () => (canvasPaperId ? papers.find((p) => p.id === canvasPaperId) || null : null),
-    [papers, canvasPaperId]
-  )
-
-  const anyModalOpen = Boolean(
-    editingNodeId || showSettings || sidebarOverlayOpen || canvasPaperId
-  )
-
-  const pushUndoSnapshot = useCallback((project: ProjectRecord | null) => {
-    if (!project) return
-    const bucket = historyRef.current[project.id] || { past: [], future: [] }
-    bucket.past = [...bucket.past.slice(-39), cloneSnapshot(project)]
-    bucket.future = []
-    historyRef.current[project.id] = bucket
-    setHistoryVersion((v) => v + 1)
+  const replaceProject = useCallback((p: ProjectRecord) => {
+    setProjects((prev) => {
+      const idx = prev.findIndex((x) => x.id === p.id)
+      if (idx === -1) return [...prev, p]
+      const next = prev.slice()
+      next[idx] = p
+      return next
+    })
   }, [])
 
-  const handleUndo = useCallback(async () => {
-    if (!activeProject) return
-    const bucket = historyRef.current[activeProject.id]
-    if (!bucket || bucket.past.length === 0) return
-    const prevSnap = bucket.past.pop()!
-    bucket.future.push(cloneSnapshot(activeProject))
-    setHistoryVersion((v) => v + 1)
-
-    const restored = await window.ideas.restoreProjectSnapshot(
-      activeProject.id,
-      prevSnap.nodes,
-      prevSnap.canvas
-    )
-    setProjects((prev) => prev.map((p) => (p.id === restored.id ? restored : p)))
-    setSelectedNodeId((prev) => (prev && restored.nodes.some((n) => n.id === prev) ? prev : null))
-    if (settings?.vaultPath) {
-      window.ideas.getGitSummary(settings.vaultPath, 80).then(setVaultGit)
+  // ---------------------------------------------------------------- loading
+  const refreshVaultGit = useCallback(async () => {
+    try {
+      setVaultGit(await window.ideas.gitSummary({ kind: 'vault' }, 80))
+    } catch {
+      setVaultGit(null)
     }
-    showToast('已撤销')
-  }, [activeProject, settings?.vaultPath, showToast])
-
-  const handleRedo = useCallback(async () => {
-    if (!activeProject) return
-    const bucket = historyRef.current[activeProject.id]
-    if (!bucket || bucket.future.length === 0) return
-    const nextSnap = bucket.future.pop()!
-    bucket.past.push(cloneSnapshot(activeProject))
-    setHistoryVersion((v) => v + 1)
-
-    const restored = await window.ideas.restoreProjectSnapshot(
-      activeProject.id,
-      nextSnap.nodes,
-      nextSnap.canvas
-    )
-    setProjects((prev) => prev.map((p) => (p.id === restored.id ? restored : p)))
-    setSelectedNodeId((prev) => (prev && restored.nodes.some((n) => n.id === prev) ? prev : null))
-    if (settings?.vaultPath) {
-      window.ideas.getGitSummary(settings.vaultPath, 80).then(setVaultGit)
-    }
-    showToast('已重做')
-  }, [activeProject, settings?.vaultPath, showToast])
-
-  const canUndo = Boolean(
-    activeProject && (historyRef.current[activeProject.id]?.past.length || 0) > 0
-  )
-  const canRedo = Boolean(
-    activeProject && (historyRef.current[activeProject.id]?.future.length || 0) > 0
-  )
-
-  const reloadAll = useCallback(async () => {
-    const [s, paperList, projectList] = await Promise.all([
-      window.ideas.getSettings(),
-      window.ideas.listPapers(),
-      window.ideas.listProjects()
-    ])
-    setSettings(s)
-    applyTheme(s.theme)
-    setPapers(paperList)
-    setProjects(projectList)
-    setActiveProjectId((prev) =>
-      prev && projectList.some((p) => p.id === prev) ? prev : projectList[0]?.id || null
-    )
-    const vg = await window.ideas.getGitSummary(s.vaultPath, 80)
-    setVaultGit(vg)
   }, [])
 
   const reloadGit = useCallback(async () => {
-    if (settings?.vaultPath) {
-      const vg = await window.ideas.getGitSummary(settings.vaultPath, 80)
-      setVaultGit(vg)
-    }
+    await refreshVaultGit()
     if (activeProject?.gitRepoPath) {
-      const cg = await window.ideas.getGitSummary(activeProject.gitRepoPath, 120)
-      setCodeGit(cg)
+      try {
+        setCodeGit(await window.ideas.gitSummary({ kind: 'code', projectId: activeProject.id }, 120))
+      } catch {
+        setCodeGit(null)
+      }
     } else {
       setCodeGit(null)
     }
-  }, [settings?.vaultPath, activeProject?.gitRepoPath])
+  }, [refreshVaultGit, activeProject?.id, activeProject?.gitRepoPath, activeProject?.repoTrusted])
+
+  const reloadAll = useCallback(async () => {
+    try {
+      const [s, paperList, projectList] = await Promise.all([window.ideas.getSettings(), window.ideas.listPapers(), window.ideas.listProjects()])
+      setSettings(s)
+      applyTheme(s.theme)
+      setPapers(paperList)
+      setProjects(projectList)
+      setActiveProjectId((prev) => (prev && projectList.some((p) => p.id === prev) ? prev : projectList[0]?.id || null))
+      void refreshVaultGit()
+    } catch (err) {
+      fail(err, '加载数据失败')
+    }
+  }, [fail, refreshVaultGit])
 
   useEffect(() => {
-    reloadAll()
+    void reloadAll()
   }, [reloadAll])
 
   useEffect(() => {
-    reloadGit()
+    void reloadGit()
   }, [reloadGit])
 
-  // Auto-sync when Vault or Shiori files change externally (VS Code, Shiori, Agent, etc.)
+  // Follow macOS appearance changes when the theme is "system"
   useEffect(() => {
-    const unsubscribe = window.ideas.onExternalChange(async () => {
-      if (editingNodeId) return
-      const [paperList, projectList] = await Promise.all([
-        window.ideas.listPapers(),
-        window.ideas.listProjects()
-      ])
-      setPapers(paperList)
-      setProjects(projectList)
-      reloadGit()
-    })
-    return unsubscribe
-  }, [editingNodeId, reloadGit])
+    if (settings?.theme !== 'system') return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = (): void => applyTheme('system')
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [settings?.theme])
+
+  // External edits (VS Code, Obsidian, agents, Shiori) — reload only what changed, also while editing:
+  // open editors keep their draft and show a conflict banner instead of losing either side.
+  useEffect(
+    () =>
+      window.ideas.onExternalChange(async (change) => {
+        try {
+          if (change.papers) setPapers(await window.ideas.listPapers())
+          if (change.projects === 'all') {
+            const list = await window.ideas.listProjects()
+            setProjects(list)
+            setActiveProjectId((prev) => (prev && list.some((p) => p.id === prev) ? prev : list[0]?.id || null))
+          } else {
+            for (const id of change.projects) {
+              const p = await window.ideas.getProject(id)
+              if (p) replaceProject(p)
+              else setProjects((prev) => prev.filter((x) => x.id !== id))
+            }
+          }
+          void reloadGit()
+        } catch {
+          // transient read errors (file mid-write) — the next event or window focus resyncs
+        }
+      }),
+    [replaceProject, reloadGit]
+  )
 
   useEffect(() => {
     if (!activeProject) {
@@ -227,290 +207,354 @@ export const App: React.FC = () => {
       setEditingNodeId(null)
       return
     }
-    setSelectedNodeId((prev) =>
-      prev && activeProject.nodes.some((n) => n.id === prev)
-        ? prev
-        : activeProject.nodes[0]?.id || null
-    )
+    setSelectedNodeId((prev) => (prev && activeProject.nodes.some((n) => n.id === prev) ? prev : activeProject.nodes[0]?.id || null))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id])
 
-  const refreshProjectsOnly = useCallback(async () => {
-    const projectList = await window.ideas.listProjects()
-    setProjects(projectList)
-    if (settings?.vaultPath) {
-      window.ideas.getGitSummary(settings.vaultPath, 80).then(setVaultGit)
+  // A node removed elsewhere must not stay selected / open
+  useEffect(() => {
+    if (!activeProject) return
+    const ids = new Set(activeProject.nodes.map((n) => n.id))
+    if (selectedNodeId && !ids.has(selectedNodeId)) setSelectedNodeId(null)
+    if (editingNodeId && !ids.has(editingNodeId)) {
+      setEditingNodeId(null)
+      showToast('正在编辑的节点已在外部被删除或改名')
     }
-  }, [settings?.vaultPath])
+  }, [activeProject, selectedNodeId, editingNodeId, showToast])
 
-  const handleCreateProject = useCallback(
-    async (input: {
-      title: string
-      kind?: ProjectKind
-      coreIdea?: string
-      status?: ProjectStatus
-      papers?: string[]
-      gitRepoPath?: string
-    }): Promise<ProjectRecord> => {
-      const created = await window.ideas.createProject(input)
-      await refreshProjectsOnly()
-      setActiveProjectId(created.id)
-      setSelectedNodeId(created.nodes[0]?.id || null)
-      showToast(`已创建「${created.title}」`)
-      return created
+  // ---------------------------------------------------------------- mutations & history
+  const recordHistory = useCallback((record: ChangeRecord) => {
+    if (!hasChanges(record)) return
+    const bucket = historyRef.current[record.projectId] ?? { past: [], future: [] }
+    bucket.past = [...bucket.past.slice(-79), record]
+    bucket.future = []
+    historyRef.current[record.projectId] = bucket
+    setHistoryVersion((v) => v + 1)
+  }, [])
+
+  const applyMutation = useCallback(
+    (res: MutationResult, undoable = true) => {
+      replaceProject(res.project)
+      if (undoable) recordHistory(res.record)
+      void refreshVaultGit()
     },
-    [refreshProjectsOnly, showToast]
+    [replaceProject, recordHistory, refreshVaultGit]
+  )
+
+  const mutate = useCallback(
+    async <T extends MutationResult>(fn: () => Promise<T>, undoable = true): Promise<T | null> => {
+      try {
+        const res = await fn()
+        applyMutation(res, undoable)
+        return res
+      } catch (err) {
+        fail(err)
+        return null
+      }
+    },
+    [applyMutation, fail]
+  )
+
+  const stepHistory = useCallback(
+    async (direction: 'undo' | 'redo') => {
+      if (!activeProject || historyBusyRef.current) return
+      const bucket = historyRef.current[activeProject.id]
+      const from = direction === 'undo' ? bucket?.past : bucket?.future
+      const record = from?.pop()
+      if (!bucket || !record) return
+      historyBusyRef.current = true
+      setHistoryVersion((v) => v + 1)
+      try {
+        const res = await window.ideas.revertChange(activeProject.id, record)
+        replaceProject(res.project)
+        if (hasChanges(res.record)) (direction === 'undo' ? bucket.future : bucket.past).push(res.record)
+        const verb = direction === 'undo' ? '已撤销' : '已重做'
+        showToast(
+          res.conflicts.length > 0
+            ? `${verb}「${record.label}」；${res.conflicts.length} 个节点之后在外部被修改过，保持不变：${res.conflicts.join('、')}`
+            : `${verb}「${record.label}」`
+        )
+        void refreshVaultGit()
+      } catch (err) {
+        fail(err, direction === 'undo' ? '撤销失败' : '重做失败')
+      } finally {
+        historyBusyRef.current = false
+        setHistoryVersion((v) => v + 1)
+      }
+    },
+    [activeProject, replaceProject, showToast, refreshVaultGit, fail]
+  )
+
+  const canUndo = Boolean(activeProject && (historyRef.current[activeProject.id]?.past.length || 0) > 0)
+  const canRedo = Boolean(activeProject && (historyRef.current[activeProject.id]?.future.length || 0) > 0)
+
+  // ---------------------------------------------------------------- projects
+  const handleCreateProject = useCallback(
+    async (input: { title: string; kind?: ProjectKind; coreIdea?: string; status?: ProjectStatus; papers?: string[] }) => {
+      try {
+        const created = await window.ideas.createProject(input)
+        replaceProject(created)
+        setActiveProjectId(created.id)
+        setSelectedNodeId(created.nodes[0]?.id || null)
+        void refreshVaultGit()
+        showToast(`已创建「${created.title}」`)
+        return created
+      } catch (err) {
+        fail(err, '创建失败')
+        return null
+      }
+    },
+    [replaceProject, refreshVaultGit, showToast, fail]
   )
 
   const handleUpdateProject = useCallback(
-    async (
-      projectId: string,
-      patch: {
-        title?: string
-        coreIdea?: string
-        status?: ProjectStatus
-        papers?: string[]
-        gitRepoPath?: string
-      }
-    ) => {
-      await window.ideas.updateProject(projectId, patch)
-      await refreshProjectsOnly()
-      if (patch.gitRepoPath !== undefined && projectId === activeProjectId) {
-        const cg = patch.gitRepoPath
-          ? await window.ideas.getGitSummary(patch.gitRepoPath, 120)
-          : null
-        setCodeGit(cg)
+    async (projectId: string, patch: { title?: string; coreIdea?: string; status?: ProjectStatus }) => {
+      try {
+        replaceProject(await window.ideas.updateProject(projectId, patch))
+        void refreshVaultGit()
+      } catch (err) {
+        fail(err, '保存失败')
       }
     },
-    [refreshProjectsOnly, activeProjectId]
+    [replaceProject, refreshVaultGit, fail]
   )
 
   const handleDeleteProject = useCallback(
     async (proj: ProjectRecord) => {
-      if (!window.confirm(`确定删除「${proj.title}」及其全部节点文件吗？`)) return
-      await window.ideas.deleteProject(proj.id)
-      const nextList = await window.ideas.listProjects()
-      setProjects(nextList)
-      if (activeProjectId === proj.id) {
-        setActiveProjectId(nextList[0]?.id || null)
+      const choice = await window.ideas.confirm({
+        type: 'warning',
+        message: `删除「${proj.title}」？`,
+        detail: `整个课题文件夹（${proj.nodes.length} 个节点及附件）会移到废纸篓，可从废纸篓恢复。`,
+        buttons: ['移到废纸篓', '取消'],
+        defaultId: 1,
+        cancelId: 1
+      })
+      if (choice !== 0) return
+      try {
+        await window.ideas.deleteProject(proj.id)
+        delete historyRef.current[proj.id]
+        setProjects((prev) => prev.filter((p) => p.id !== proj.id))
+        if (activeProjectId === proj.id) setActiveProjectId(null)
+        void refreshVaultGit()
+        showToast(`已将「${proj.title}」移到废纸篓`)
+      } catch (err) {
+        fail(err, '删除失败')
       }
-      showToast(`已删除「${proj.title}」`)
     },
-    [activeProjectId, showToast]
+    [activeProjectId, refreshVaultGit, showToast, fail]
   )
 
-  const handleSaveCanvas = useCallback(
-    async (canvas: CanvasState, recordUndo = false) => {
-      if (!activeProject) return
-      if (recordUndo) pushUndoSnapshot(activeProject)
-      setProjects((prev) =>
-        prev.map((p) => (p.id === activeProject.id ? { ...p, canvas } : p))
-      )
-      await window.ideas.saveCanvas(activeProject.id, canvas)
+  const handleBindCodeRepo = useCallback(async () => {
+    if (!activeProject) return
+    try {
+      const updated = await window.ideas.bindRepo(activeProject.id)
+      if (!updated) return
+      replaceProject(updated)
+      showToast(`已绑定：${updated.gitRepoPath?.split('/').pop()}`)
+    } catch (err) {
+      fail(err, '绑定失败')
+    }
+  }, [activeProject, replaceProject, showToast, fail])
+
+  const handleTrustRepo = useCallback(async () => {
+    if (!activeProject) return
+    try {
+      const updated = await window.ideas.trustRepo(activeProject.id)
+      if (updated) {
+        replaceProject(updated)
+        showToast('已授权访问该目录')
+      }
+    } catch (err) {
+      fail(err)
+    }
+  }, [activeProject, replaceProject, showToast, fail])
+
+  const handleUnbindRepo = useCallback(async () => {
+    if (!activeProject) return
+    const choice = await window.ideas.confirm({
+      message: '解除绑定代码目录？',
+      detail: '只是取消关联，不会删除目录里的任何文件。',
+      buttons: ['解除绑定', '取消'],
+      defaultId: 1,
+      cancelId: 1
+    })
+    if (choice !== 0) return
+    try {
+      replaceProject(await window.ideas.unbindRepo(activeProject.id))
+    } catch (err) {
+      fail(err)
+    }
+  }, [activeProject, replaceProject, fail])
+
+  // ---------------------------------------------------------------- nodes & canvas
+  const codeAnchor = useCallback(
+    (fallback?: ResearchNode | null): { gitBranch?: string; gitCommit?: string } =>
+      codeGit?.isRepo && codeGit.headHash
+        ? { gitBranch: codeGit.detached ? undefined : codeGit.branch, gitCommit: codeGit.headHash }
+        : { gitBranch: fallback?.gitBranch, gitCommit: fallback?.gitCommit },
+    [codeGit]
+  )
+
+  const childPosition = useCallback(
+    (parent: ResearchNode): CanvasNodePosition => {
+      if (!activeProject) return { x: 100, y: 160 }
+      const parentPos = activeProject.canvas.positions[parent.id] || { x: 100, y: 160 }
+      const siblingCount = activeProject.nodes.filter((n) => n.parents.includes(parent.id)).length
+      return (activeProject.canvas.direction || 'LR') === 'LR'
+        ? { x: parentPos.x + 330, y: parentPos.y + siblingCount * 164 - (siblingCount > 0 ? 30 : 0) }
+        : { x: parentPos.x + siblingCount * 290, y: parentPos.y + 205 }
     },
-    [activeProject, pushUndoSnapshot]
+    [activeProject]
+  )
+
+  const createNode = useCallback(
+    async (input: Omit<Parameters<typeof window.ideas.createNode>[0], 'projectId'>, inlineEdit = true) => {
+      if (!activeProject) return null
+      const res = await mutate(() => window.ideas.createNode({ ...input, projectId: activeProject.id }))
+      if (res) {
+        setSelectedNodeId(res.nodeId)
+        if (inlineEdit) setInlineEditNodeId(res.nodeId)
+      }
+      return res
+    },
+    [activeProject, mutate]
   )
 
   const handleCreateNodeAt = useCallback(
     async (pos: CanvasNodePosition, parentId?: string) => {
       if (!activeProject) return
-      pushUndoSnapshot(activeProject)
-      const parentNode = parentId ? activeProject.nodes.find((n) => n.id === parentId) : null
-      const created = await window.ideas.createNode({
-        projectId: activeProject.id,
+      const parent = parentId ? activeProject.nodes.find((n) => n.id === parentId) : null
+      await createNode({
         title: parentId ? '新分支' : '新节点',
-        type: activeProject.kind === 'mindmap' ? 'hypothesis' : parentId ? 'experiment' : 'hypothesis',
-        status: 'active',
+        type: activeProject.kind === 'mindmap' || !parentId ? 'hypothesis' : 'experiment',
         parents: parentId ? [parentId] : [],
-        papers: parentNode ? [...parentNode.papers] : [],
+        papers: parent ? [...parent.papers] : [],
         body: '',
-        gitBranch: codeGit?.isRepo ? codeGit.branch : parentNode?.gitBranch,
-        gitCommit: codeGit?.isRepo ? codeGit.headHash : parentNode?.gitCommit,
+        // Mind maps are for learning — do not stamp every idea with a code commit
+        ...(activeProject.kind === 'research' ? codeAnchor(parent) : {}),
         position: pos
       })
-      await refreshProjectsOnly()
-      setSelectedNodeId(created.id)
-      setInlineEditNodeId(created.id)
     },
-    [activeProject, codeGit, pushUndoSnapshot, refreshProjectsOnly]
+    [activeProject, createNode, codeAnchor]
   )
 
   const handleForkNode = useCallback(
-    async (parentNode: ResearchNode) => {
+    async (parent: ResearchNode) => {
       if (!activeProject) return
-      pushUndoSnapshot(activeProject)
-      const parentPos = activeProject.canvas.positions[parentNode.id] || { x: 100, y: 160 }
-      const siblingCount = activeProject.nodes.filter((n) => n.parents.includes(parentNode.id)).length
-      const dir = activeProject.canvas.direction || 'LR'
-      const pos =
-        dir === 'LR'
-          ? {
-              x: parentPos.x + 330,
-              y: parentPos.y + siblingCount * 144 - (siblingCount > 0 ? 30 : 0)
-            }
-          : { x: parentPos.x + siblingCount * 290, y: parentPos.y + 185 }
-
-      const created = await window.ideas.createNode({
-        projectId: activeProject.id,
+      await createNode({
         title: activeProject.kind === 'mindmap' ? '新分支' : '新思路',
         type: activeProject.kind === 'mindmap' ? 'hypothesis' : 'experiment',
-        status: 'active',
-        parents: [parentNode.id],
-        papers: [...parentNode.papers],
+        parents: [parent.id],
+        papers: [...parent.papers],
         body: '',
-        gitBranch: codeGit?.isRepo ? codeGit.branch : parentNode.gitBranch,
-        gitCommit: codeGit?.isRepo ? codeGit.headHash : parentNode.gitCommit,
-        position: pos
+        ...(activeProject.kind === 'research' ? codeAnchor(parent) : {}),
+        position: childPosition(parent)
       })
-      await refreshProjectsOnly()
-      setSelectedNodeId(created.id)
-      setInlineEditNodeId(created.id)
     },
-    [activeProject, codeGit, pushUndoSnapshot, refreshProjectsOnly]
+    [activeProject, createNode, codeAnchor, childPosition]
   )
 
   const handleAddSiblingNode = useCallback(
     async (node: ResearchNode) => {
       if (!activeProject) return
-      pushUndoSnapshot(activeProject)
       const nodePos = activeProject.canvas.positions[node.id] || { x: 120, y: 160 }
-      const dir = activeProject.canvas.direction || 'LR'
-      const pos =
-        dir === 'LR'
-          ? { x: nodePos.x, y: nodePos.y + 140 }
-          : { x: nodePos.x + 300, y: nodePos.y }
-
-      const created = await window.ideas.createNode({
-        projectId: activeProject.id,
+      await createNode({
         title: '同级节点',
         type: node.type,
-        status: 'active',
         parents: [...node.parents],
         papers: [...node.papers],
         body: '',
-        gitBranch: codeGit?.isRepo ? codeGit.branch : node.gitBranch,
-        gitCommit: codeGit?.isRepo ? codeGit.headHash : node.gitCommit,
-        position: pos
+        ...(activeProject.kind === 'research' ? codeAnchor(node) : {}),
+        position: (activeProject.canvas.direction || 'LR') === 'LR' ? { x: nodePos.x, y: nodePos.y + 170 } : { x: nodePos.x + 300, y: nodePos.y }
       })
-      await refreshProjectsOnly()
-      setSelectedNodeId(created.id)
-      setInlineEditNodeId(created.id)
     },
-    [activeProject, codeGit, pushUndoSnapshot, refreshProjectsOnly]
+    [activeProject, createNode, codeAnchor]
   )
 
   const handlePasteChildNode = useCallback(
-    async (parentNode: ResearchNode) => {
+    async (parent: ResearchNode) => {
       if (!activeProject) return
       const raw = (await window.ideas.readClipboard()).trim()
       if (!raw) {
         showToast('剪贴板为空')
         return
       }
-      pushUndoSnapshot(activeProject)
-
-      // Extract clean title from first non-empty line
       const firstLine = raw
         .split('\n')
         .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '').replace(/\*\*/g, '').trim())
         .find(Boolean)
       const title = (firstLine || 'AI 讨论记录').slice(0, 44)
-
-      const parentPos = activeProject.canvas.positions[parentNode.id] || { x: 100, y: 160 }
-      const siblingCount = activeProject.nodes.filter((n) => n.parents.includes(parentNode.id)).length
-      const dir = activeProject.canvas.direction || 'LR'
-      const pos =
-        dir === 'LR'
-          ? {
-              x: parentPos.x + 330,
-              y: parentPos.y + siblingCount * 144 - (siblingCount > 0 ? 30 : 0)
-            }
-          : { x: parentPos.x + siblingCount * 290, y: parentPos.y + 185 }
-
-      const created = await window.ideas.createNode({
-        projectId: activeProject.id,
-        title,
-        type: 'discussion',
-        status: 'active',
-        parents: [parentNode.id],
-        papers: [...parentNode.papers],
-        body: raw,
-        gitBranch: codeGit?.isRepo ? codeGit.branch : parentNode.gitBranch,
-        gitCommit: codeGit?.isRepo ? codeGit.headHash : parentNode.gitCommit,
-        position: pos
-      })
-      await refreshProjectsOnly()
-      setSelectedNodeId(created.id)
-      showToast(`已从剪贴板新建子节点「${title.slice(0, 18)}」`)
+      const res = await createNode(
+        {
+          title,
+          type: 'discussion',
+          parents: [parent.id],
+          papers: [...parent.papers],
+          body: raw,
+          ...(activeProject.kind === 'research' ? codeAnchor(parent) : {}),
+          position: childPosition(parent)
+        },
+        false
+      )
+      if (res) showToast(`已从剪贴板新建子节点「${title.slice(0, 18)}」`)
     },
-    [activeProject, codeGit, pushUndoSnapshot, refreshProjectsOnly, showToast]
+    [activeProject, createNode, codeAnchor, childPosition, showToast]
   )
 
-  const handleUpdateNode = useCallback(
-    async (node: ResearchNode, recordUndo = false) => {
-      if (recordUndo && activeProject) pushUndoSnapshot(activeProject)
-      const updated = await window.ideas.updateNode(node)
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === updated.projectId
-            ? { ...p, nodes: p.nodes.map((n) => (n.id === updated.id ? updated : n)) }
-            : p
-        )
-      )
-      if (settings?.vaultPath) {
-        window.ideas.getGitSummary(settings.vaultPath, 80).then(setVaultGit)
+  const handlePatchNode = useCallback(
+    async (nodeId: string, patch: NodePatch, label: string) => {
+      if (!activeProject) return
+      await mutate(() => window.ideas.patchNode(activeProject.id, nodeId, patch, label))
+    },
+    [activeProject, mutate]
+  )
+
+  const handleSaveNode = useCallback(
+    async (draft: ResearchNode, baseRev: string, force: boolean) => {
+      try {
+        const res = await window.ideas.saveNode(draft.projectId, draft, baseRev, force)
+        if (res.ok) applyMutation(res)
+        return res
+      } catch (err) {
+        fail(err, '保存失败')
+        return null
       }
     },
-    [activeProject, pushUndoSnapshot, settings?.vaultPath]
+    [applyMutation, fail]
   )
 
-  const handleDeleteNode = useCallback(
-    async (nodeId: string) => {
+  const handleUpdateCanvas = useCallback(
+    async (patch: CanvasPatch, label: string, undoable = true) => {
       if (!activeProject) return
-      pushUndoSnapshot(activeProject)
-      await window.ideas.deleteNode(activeProject.id, nodeId)
-      await refreshProjectsOnly()
-      if (selectedNodeId === nodeId) setSelectedNodeId(null)
-      if (editingNodeId === nodeId) setEditingNodeId(null)
-      showToast('已删除节点（⌘Z 可撤销）')
+      await mutate(() => window.ideas.updateCanvas(activeProject.id, patch, label), undoable)
     },
-    [activeProject, selectedNodeId, editingNodeId, pushUndoSnapshot, refreshProjectsOnly, showToast]
+    [activeProject, mutate]
+  )
+
+  const handleSetViewport = useCallback(
+    (vp: CanvasViewport) => {
+      if (activeProject) void window.ideas.setViewport(activeProject.id, vp).catch(() => undefined)
+    },
+    [activeProject]
   )
 
   const handleDeleteCanvasItems = useCallback(
     async (payload: { researchIds: string[]; paperIds: string[]; sectionIds: string[] }) => {
       if (!activeProject) return
-      pushUndoSnapshot(activeProject)
-
-      // 1. Delete research nodes from disk
-      for (const nid of payload.researchIds) {
-        await window.ideas.deleteNode(activeProject.id, nid)
-      }
-
-      // 2. Remove deleted papers & sections from canvas.json
-      if (payload.paperIds.length > 0 || payload.sectionIds.length > 0) {
-        const paperSet = new Set(payload.paperIds)
-        const secSet = new Set(payload.sectionIds)
-        const latestList = await window.ideas.listProjects()
-        const currProj = latestList.find((p) => p.id === activeProject.id)
-        if (currProj) {
-          await window.ideas.saveCanvas(activeProject.id, {
-            ...currProj.canvas,
-            pinnedPapers: currProj.canvas.pinnedPapers.filter((id) => !paperSet.has(id)),
-            sections: (currProj.canvas.sections || []).filter((s) => !secSet.has(s.id))
-          })
-        }
-      }
-
-      await refreshProjectsOnly()
-      if (selectedNodeId && payload.researchIds.includes(selectedNodeId)) {
-        setSelectedNodeId(null)
-      }
-      if (editingNodeId && payload.researchIds.includes(editingNodeId)) {
-        setEditingNodeId(null)
-      }
-      showToast('已删除（⌘Z 可撤销）')
+      const res = await mutate(() =>
+        window.ideas.deleteCanvasItems(activeProject.id, { nodeIds: payload.researchIds, paperIds: payload.paperIds, sectionIds: payload.sectionIds })
+      )
+      if (!res) return
+      if (selectedNodeId && payload.researchIds.includes(selectedNodeId)) setSelectedNodeId(null)
+      if (editingNodeId && payload.researchIds.includes(editingNodeId)) setEditingNodeId(null)
+      showToast(payload.researchIds.length > 0 ? '已删除（文件在废纸篓，⌘Z 可撤销）' : '已移除（⌘Z 可撤销）')
     },
-    [activeProject, selectedNodeId, editingNodeId, pushUndoSnapshot, refreshProjectsOnly, showToast]
+    [activeProject, mutate, selectedNodeId, editingNodeId, showToast]
+  )
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => handleDeleteCanvasItems({ researchIds: [nodeId], paperIds: [], sectionIds: [] }),
+    [handleDeleteCanvasItems]
   )
 
   const handleLinkNodes = useCallback(
@@ -518,262 +562,355 @@ export const App: React.FC = () => {
       if (!activeProject || parentId === childId) return
       const child = activeProject.nodes.find((n) => n.id === childId)
       if (!child || child.parents.includes(parentId)) return
-
-      // Cycle detection: disallow if childId is already an ancestor of parentId
-      const nodeMap = new Map(activeProject.nodes.map((n) => [n.id, n]))
-      const stack = [parentId]
-      const seen = new Set<string>()
-      while (stack.length > 0) {
-        const cur = stack.pop()!
-        if (cur === childId) {
-          showToast('不能形成循环连线')
-          return
-        }
-        if (seen.has(cur)) continue
-        seen.add(cur)
-        const n = nodeMap.get(cur)
-        if (n) {
-          for (const p of n.parents) stack.push(p)
-        }
-      }
-
-      await handleUpdateNode({ ...child, parents: [...child.parents, parentId] }, true)
+      await handlePatchNode(childId, { addParents: [parentId] }, '连线')
     },
-    [activeProject, handleUpdateNode, showToast]
+    [activeProject, handlePatchNode]
   )
 
   const handleUnlinkNodes = useCallback(
-    async (parentId: string, childId: string) => {
-      if (!activeProject) return
-      const child = activeProject.nodes.find((n) => n.id === childId)
-      if (!child || !child.parents.includes(parentId)) return
-      await handleUpdateNode({ ...child, parents: child.parents.filter((p) => p !== parentId) }, true)
-    },
-    [activeProject, handleUpdateNode]
+    (parentId: string, childId: string) => handlePatchNode(childId, { removeParents: [parentId] }, '断开连线'),
+    [handlePatchNode]
   )
 
   const handleLinkPaperToNode = useCallback(
-    async (paperId: string, nodeId: string) => {
-      if (!activeProject) return
-      const target = activeProject.nodes.find((n) => n.id === nodeId)
-      if (!target || target.papers.includes(paperId)) return
-      await handleUpdateNode({ ...target, papers: [...target.papers, paperId] }, true)
-    },
-    [activeProject, handleUpdateNode]
+    (paperId: string, nodeId: string) => handlePatchNode(nodeId, { addPapers: [paperId] }, '关联论文'),
+    [handlePatchNode]
   )
 
   const handleUnlinkPaperFromNode = useCallback(
-    async (paperId: string, nodeId: string) => {
-      if (!activeProject) return
-      const target = activeProject.nodes.find((n) => n.id === nodeId)
-      if (!target || !target.papers.includes(paperId)) return
-      await handleUpdateNode(
-        { ...target, papers: target.papers.filter((id) => id !== paperId) },
-        true
-      )
-    },
-    [activeProject, handleUpdateNode]
+    (paperId: string, nodeId: string) => handlePatchNode(nodeId, { removePapers: [paperId] }, '取消关联论文'),
+    [handlePatchNode]
   )
 
-  const handlePinPaperToCanvas = useCallback(
-    async (paperId: string, pos?: { x: number; y: number }) => {
-      if (!activeProject) return
-      const pinned = activeProject.canvas.pinnedPapers.includes(paperId)
-        ? activeProject.canvas.pinnedPapers
-        : [...activeProject.canvas.pinnedPapers, paperId]
-      const rfId = `paper:${paperId}`
-      const positions = {
-        ...activeProject.canvas.positions,
-        [rfId]: pos || activeProject.canvas.positions[rfId] || { x: 60, y: 40 + pinned.length * 110 }
-      }
-      await handleSaveCanvas({ ...activeProject.canvas, pinnedPapers: pinned, positions }, true)
+  const handlePinPaperAt = useCallback(
+    async (paperId: string, x: number, y: number) => {
+      await handleUpdateCanvas({ pinPapers: [paperId], positions: { [`paper:${paperId}`]: { x, y } } }, '添加论文卡片')
     },
-    [activeProject, handleSaveCanvas]
+    [handleUpdateCanvas]
   )
 
-  const handleUnpinPaper = useCallback(
-    async (paperId: string) => {
-      if (!activeProject) return
-      const pinned = activeProject.canvas.pinnedPapers.filter((id) => id !== paperId)
-      await handleSaveCanvas({ ...activeProject.canvas, pinnedPapers: pinned }, true)
-    },
-    [activeProject, handleSaveCanvas]
-  )
+  const handleUnpinPaper = useCallback((paperId: string) => handleUpdateCanvas({ unpinPapers: [paperId] }, '移出论文卡片'), [handleUpdateCanvas])
 
   const handleCopyBranchContext = useCallback(
     async (nodeId: string) => {
       if (!activeProject) return
-      const md = await window.ideas.compileBranchContext(activeProject.id, nodeId)
-      if (!md) return
-      await window.ideas.copyText(md)
-      showToast('已复制分支上下文给 AI')
+      try {
+        const { markdown, tokens } = await window.ideas.compileBranchContext(activeProject.id, nodeId)
+        if (!markdown) return
+        await window.ideas.copyText(markdown)
+        showToast(`已复制分支上下文给 AI（约 ${formatTokens(tokens)} tokens）`)
+      } catch (err) {
+        fail(err, '复制失败')
+      }
     },
-    [activeProject, showToast]
+    [activeProject, showToast, fail]
   )
 
-  const handleSavePaperIdea = useCallback(
-    async (paper: PaperRecord, patch: { tags: string[]; idea: PaperIdeaFields; notesBody: string }) => {
-      await window.ideas.savePaperIdea({
-        id: paper.id,
-        title: paper.title,
-        titleZh: paper.titleZh,
-        authors: paper.authors,
-        venue: paper.venue,
-        year: paper.year,
-        arxiv: paper.arxiv,
-        tags: patch.tags,
-        idea: patch.idea,
-        notesBody: patch.notesBody
+  /**
+   * Files dropped on the canvas. Onto a card: images go into its body, videos into its attachments,
+   * PDFs are imported and linked to it. Onto empty space: images / videos become a new node and
+   * PDFs become paper cards.
+   */
+  const handleDropFiles = useCallback(
+    async (files: File[], pos: CanvasNodePosition, targetNodeId?: string) => {
+      if (!activeProject) return
+      const target = targetNodeId ? activeProject.nodes.find((n) => n.id === targetNodeId) : undefined
+      const visuals = files.filter((f) => isImageFile(f) || isVideoFile(f))
+      const pdfs = files.filter(isPdfFile)
+      const skipped = files.length - visuals.length - pdfs.length
+      if (visuals.length > 0) {
+        try {
+          const media: MediaAttachment[] = []
+          const imageLines: string[] = []
+          for (const f of visuals) {
+            const image = isImageFile(f)
+            const rel = await window.ideas.saveProjectAsset(activeProject.id, await fileBytes(f), image ? imageExt(f) : extOf(f.name), f.name)
+            if (image) imageLines.push(`![${f.name}](${rel})`)
+            else media.push({ label: f.name, path: rel, kind: 'video' })
+          }
+          if (target) {
+            const body = imageLines.length > 0 ? `${target.body.trimEnd()}\n\n${imageLines.join('\n\n')}\n` : undefined
+            const res = await mutate(() =>
+              window.ideas.patchNode(
+                activeProject.id,
+                target.id,
+                { set: { ...(body !== undefined ? { body } : {}), ...(media.length > 0 ? { media: [...target.media, ...media] } : {}) } },
+                '添加素材'
+              )
+            )
+            if (res) showToast(`已附加到「${target.title.slice(0, 18)}」`)
+          } else {
+            await createNode(
+              {
+                title: visuals[0].name.replace(/\.[^.]+$/, '').slice(0, 40) || '新素材',
+                type: 'experiment',
+                parents: [],
+                papers: [],
+                body: imageLines.join('\n\n'),
+                media,
+                ...(activeProject.kind === 'research' ? codeAnchor(null) : {}),
+                position: pos
+              },
+              false
+            )
+          }
+        } catch (err) {
+          fail(err, '导入图片失败')
+        }
+      }
+      for (const [i, f] of pdfs.entries()) {
+        try {
+          const { paper, existed } = await window.ideas.importPdf(await fileBytes(f), f.name)
+          setPapers(await window.ideas.listPapers())
+          await handlePinPaperAt(paper.id, pos.x - (target ? 300 : 0) + i * 30, pos.y + (visuals.length > 0 && !target ? 200 : 0) + i * 130)
+          if (target) await handlePatchNode(target.id, { addPapers: [paper.id] }, '关联论文')
+          showToast(existed ? `论文已在库中：${paper.title.slice(0, 30)}` : `已导入论文：${paper.title.slice(0, 30)}`)
+        } catch (err) {
+          fail(err, `无法导入 ${f.name}`)
+        }
+      }
+      if (skipped > 0) showToast(`${skipped} 个文件类型不支持（支持图片、视频、PDF）`)
+    },
+    [activeProject, mutate, createNode, codeAnchor, handlePinPaperAt, handlePatchNode, showToast, fail]
+  )
+
+  // ---------------------------------------------------------------- papers
+  const handleSavePaper = useCallback(
+    async (input: SavePaperIdeaInput, baseRev: string, force: boolean) => {
+      try {
+        const res = await window.ideas.savePaper(input, baseRev, force)
+        if (res.ok) setPapers(await window.ideas.listPapers())
+        return res
+      } catch (err) {
+        fail(err, '保存失败')
+        return null
+      }
+    },
+    [fail]
+  )
+
+  const handlePatchPaper = useCallback(
+    async (paperId: string, patch: PaperPatch) => {
+      try {
+        await window.ideas.patchPaper(paperId, patch)
+        setPapers(await window.ideas.listPapers())
+      } catch (err) {
+        fail(err, '保存失败')
+      }
+    },
+    [fail]
+  )
+
+  const handleImportArxiv = useCallback(
+    async (raw: string) => {
+      try {
+        const { paper, existed } = await window.ideas.importArxiv(raw)
+        setPapers(await window.ideas.listPapers())
+        showToast(existed ? `已在库中（笔记保持不变）：${paper.title.slice(0, 28)}` : `已导入：${paper.title.slice(0, 28)}`)
+        return true
+      } catch (err) {
+        fail(err, 'arXiv 导入失败')
+        return false
+      }
+    },
+    [showToast, fail]
+  )
+
+  const handleTurnPaperIntoProject = useCallback(
+    async (paper: PaperRecord) => {
+      const created = await handleCreateProject({
+        title: paper.titleZh || paper.title.slice(0, 36),
+        kind: 'research',
+        coreIdea: paper.idea.limitations || paper.idea.keyMechanism || '',
+        status: 'idea',
+        papers: [paper.id]
       })
-      setPapers(await window.ideas.listPapers())
+      if (created) {
+        setActiveProjectId(created.id)
+        setView('canvas')
+      }
     },
-    []
+    [handleCreateProject]
   )
 
-  const handleAddArxivPaper = useCallback(async (arxivInput: string): Promise<PaperRecord | null> => {
-    const meta = await window.ideas.fetchArxiv(arxivInput)
-    const saved = await window.ideas.savePaperIdea({
-      id: meta.id,
-      title: meta.title,
-      authors: meta.authors,
-      year: meta.year,
-      arxiv: meta.arxiv,
-      tags: [],
-      idea: { coreProblem: '', keyMechanism: '', limitations: '', reusableComponents: '' },
-      notesBody: meta.abstract ? `## Abstract\n${meta.abstract}` : ''
-    })
-    setPapers(await window.ideas.listPapers())
-    return saved
-  }, [])
-
-  const handleBindCodeRepo = useCallback(async () => {
-    if (!activeProject) return
-    const folder = await window.ideas.pickFolder('选择实验代码 Git 仓库目录')
-    if (!folder) return
-    await window.ideas.updateProject(activeProject.id, { gitRepoPath: folder })
-    await refreshProjectsOnly()
-    setCodeGit(await window.ideas.getGitSummary(folder, 120))
-    showToast(`已绑定：${folder.split('/').pop()}`)
-  }, [activeProject, refreshProjectsOnly, showToast])
-
+  // ---------------------------------------------------------------- git
   const handleBindCommitToNode = useCallback(
     async (commitHash: string, branchName: string) => {
       if (!selectedNode) return
-      await handleUpdateNode({ ...selectedNode, gitCommit: commitHash, gitBranch: branchName }, true)
+      await handlePatchNode(selectedNode.id, { set: { gitCommit: commitHash, gitBranch: branchName || null } }, '锚定 Commit')
       showToast(`已锚定 ${commitHash.slice(0, 7)}`)
     },
-    [selectedNode, handleUpdateNode, showToast]
+    [selectedNode, handlePatchNode, showToast]
   )
 
-  const handleCheckoutRef = useCallback(
-    async (repoPath: string, ref: string) => {
+  const handleCheckout = useCallback(
+    async (repo: RepoRef, branch: string) => {
       try {
-        await window.ideas.checkoutGitRef(repoPath, ref)
+        await window.ideas.gitCheckout(repo, branch)
         await reloadGit()
-        showToast(`已切换到 ${ref}`)
+        showToast(`已切换到 ${branch}`)
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '切换分支失败')
+        fail(err, '切换分支失败')
+        await reloadGit()
       }
     },
-    [reloadGit, showToast]
+    [reloadGit, showToast, fail]
   )
 
-  const handleCommitSnapshot = useCallback(
-    async (repoPath: string, message: string) => {
+  const handleCommit = useCallback(
+    async (repo: RepoRef, message: string, files?: string[]) => {
       try {
-        const res = await window.ideas.commitAll(repoPath, message)
+        const res = await window.ideas.gitCommit(repo, message, files)
         await reloadGit()
-        showToast(res.committed ? '已提交快照' : res.output)
+        showToast(res.committed ? '已提交' : res.output)
+        return res.committed
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '提交失败')
+        fail(err, '提交失败')
+        return false
       }
     },
-    [reloadGit, showToast]
+    [reloadGit, showToast, fail]
   )
 
-  const handleInitGitRepo = useCallback(
-    async (repoPath: string) => {
-      await window.ideas.initGitRepo(repoPath)
-      await window.ideas.commitAll(repoPath, 'Initial snapshot')
-      await reloadGit()
-      showToast('已初始化 Git')
+  const handleCreateBranch = useCallback(
+    async (repo: RepoRef, name: string, startPoint: string) => {
+      try {
+        await window.ideas.gitCreateBranch(repo, name, startPoint)
+        await reloadGit()
+        showToast(`已从 ${startPoint.slice(0, 7)} 创建并切换到分支 ${name}`)
+        return true
+      } catch (err) {
+        fail(err, '创建分支失败')
+        return false
+      }
     },
-    [reloadGit, showToast]
+    [reloadGit, showToast, fail]
   )
 
-  const cycleTheme = async () => {
-    if (!settings) return
-    const order: ThemeMode[] = ['dark', 'light', 'sepia']
-    const idx = order.indexOf(settings.theme === 'system' ? 'dark' : settings.theme)
-    const next = await window.ideas.saveSettings({ theme: order[(idx + 1) % order.length] })
+  const handleInitVaultGit = useCallback(async () => {
+    try {
+      setVaultGit(await window.ideas.gitInit({ kind: 'vault' }))
+      showToast('已初始化笔记库 Git')
+    } catch (err) {
+      fail(err, '初始化失败')
+    }
+  }, [showToast, fail])
+
+  // ---------------------------------------------------------------- settings
+  const setTheme = async (theme: ThemeMode): Promise<void> => {
+    const next = await window.ideas.setTheme(theme)
     setSettings(next)
     applyTheme(next.theme)
   }
 
-  // Global macOS keyboard shortcuts including ⌘Z / ⇧⌘Z / ⇧⌘V
+  const cycleTheme = (): void => {
+    if (!settings) return
+    const order: ThemeMode[] = ['dark', 'light', 'sepia', 'system']
+    void setTheme(order[(order.indexOf(settings.theme) + 1) % order.length])
+  }
+
+  const changeVault = async (): Promise<void> => {
+    const next = await window.ideas.pickVault()
+    if (!next) return
+    historyRef.current = {}
+    setHistoryVersion((v) => v + 1)
+    setActiveProjectId(null)
+    setSelectedNodeId(null)
+    setSettings(next)
+    await reloadAll()
+  }
+
+  const changeShiori = async (): Promise<void> => {
+    const next = await window.ideas.pickShiori()
+    if (!next) return
+    setSettings(next)
+    setPapers(await window.ideas.listPapers())
+  }
+
+  const commitTitleRename = async (): Promise<void> => {
+    const value = renamingTitle?.trim()
+    setRenamingTitle(null)
+    if (!activeProject || !value || value === activeProject.title) return
+    await handleUpdateProject(activeProject.id, { title: value })
+  }
+
+  // ---------------------------------------------------------------- keyboard
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent): void => {
       if (!e.metaKey) return
       const target = e.target as HTMLElement | null
-      const inInput =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-
-      if (e.key === '1' && !anyModalOpen) {
+      const inInput = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
+      const key = e.key.toLowerCase()
+      if (key === 'p' && !e.shiftKey && !editingNodeId && !openPaperId && !sidebarOverlayOpen) {
+        e.preventDefault()
+        setShowSearch((v) => !v)
+        return
+      }
+      if (anyModalOpen) return
+      if (e.key === '1') {
         e.preventDefault()
         setView('papers')
-      } else if (e.key === '2' && !anyModalOpen) {
+      } else if (e.key === '2') {
         e.preventDefault()
-        setView('canvas')
-      } else if (e.key === '\\' && !anyModalOpen) {
+        if (activeProject) setView('canvas')
+      } else if (e.key === '\\') {
         e.preventDefault()
         setGitSidebarOpen((v) => !v)
-      } else if (e.key.toLowerCase() === 'z' && !inInput && view === 'canvas' && !anyModalOpen) {
+      } else if (view !== 'canvas' || inInput) {
+        return
+      } else if (key === 'z') {
         e.preventDefault()
-        if (e.shiftKey) handleRedo()
-        else handleUndo()
-      } else if (e.key.toLowerCase() === 'b' && !inInput && view === 'canvas' && selectedNode && !anyModalOpen) {
+        void stepHistory(e.shiftKey ? 'redo' : 'undo')
+      } else if (key === 'b' && selectedNode) {
         e.preventDefault()
-        handleForkNode(selectedNode)
-      } else if (e.shiftKey && e.key.toLowerCase() === 'v' && !inInput && view === 'canvas' && selectedNode && !anyModalOpen) {
+        void handleForkNode(selectedNode)
+      } else if (e.shiftKey && key === 'v' && selectedNode) {
         e.preventDefault()
-        handlePasteChildNode(selectedNode)
-      } else if (e.shiftKey && e.key.toLowerCase() === 'c' && selectedNode && view === 'canvas' && !anyModalOpen) {
+        void handlePasteChildNode(selectedNode)
+      } else if (e.shiftKey && key === 'c' && selectedNode) {
         e.preventDefault()
-        handleCopyBranchContext(selectedNode.id)
+        void handleCopyBranchContext(selectedNode.id)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [
-    view,
-    selectedNode,
-    anyModalOpen,
-    handleUndo,
-    handleRedo,
-    handleForkNode,
-    handlePasteChildNode,
-    handleCopyBranchContext
-  ])
+  }, [view, activeProject, selectedNode, anyModalOpen, editingNodeId, openPaperId, sidebarOverlayOpen, stepHistory, handleForkNode, handlePasteChildNode, handleCopyBranchContext])
+
+  const openProjectCanvas = useCallback((projectId: string) => {
+    setActiveProjectId(projectId)
+    setView('canvas')
+  }, [])
 
   return (
     <div className="app-shell">
-      {/* Quiet macOS Window Titlebar — zero double-navigation clash */}
       <header className="titlebar minimal-titlebar">
         <div className="titlebar-left">
           {view === 'canvas' && (
             <>
-              <button
-                className="back-link-btn"
-                onClick={() => setView('papers')}
-                title="返回总表 (⌘1)"
-              >
+              <button className="back-link-btn" onClick={() => setView('papers')} title="返回总表 (⌘1)">
                 <ArrowLeft size={14} />
                 <span>{activeProject?.kind === 'mindmap' ? '导图' : '课题'}</span>
               </button>
               {activeProject && (
                 <>
                   <span className="crumb-sep">/</span>
-                  <span className="crumb-title truncate">{activeProject.title}</span>
+                  {renamingTitle !== null ? (
+                    <input
+                      className="crumb-title-input"
+                      autoFocus
+                      value={renamingTitle}
+                      onChange={(e) => setRenamingTitle(e.target.value)}
+                      onBlur={() => void commitTitleRename()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitTitleRename()
+                        if (e.key === 'Escape') setRenamingTitle(null)
+                      }}
+                    />
+                  ) : (
+                    <button className="crumb-title truncate" onClick={() => setRenamingTitle(activeProject.title)} title="点击重命名课题">
+                      {activeProject.title}
+                    </button>
+                  )}
                 </>
               )}
             </>
@@ -783,46 +920,48 @@ export const App: React.FC = () => {
         <div className="titlebar-center" />
 
         <div className="titlebar-right">
+          <button className="toolbar-icon-btn" onClick={() => setShowSearch(true)} title="全局搜索 (⌘P)">
+            <Search size={15} />
+          </button>
           {view === 'canvas' && (
-            <button
-              className={`toolbar-icon-btn ${gitSidebarOpen ? 'active' : ''}`}
-              onClick={() => setGitSidebarOpen((v) => !v)}
-              title="切换右侧边栏 (⌘\)"
-            >
+            <button className={`toolbar-icon-btn ${gitSidebarOpen ? 'active' : ''}`} onClick={() => setGitSidebarOpen((v) => !v)} title="切换右侧边栏 (⌘\)">
               <PanelRight size={15} />
             </button>
           )}
-          <button className="toolbar-icon-btn" onClick={cycleTheme} title="切换主题">
-            {settings?.theme === 'light' ? <Sun size={15} /> : <Moon size={15} />}
+          <button className="toolbar-icon-btn" onClick={cycleTheme} title={`切换主题（当前：${settings?.theme ?? ''}）`}>
+            {settings && resolveTheme(settings.theme) === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
           </button>
-          <button
-            className="toolbar-icon-btn"
-            onClick={() => setShowSettings(true)}
-            title="设置"
-          >
+          <button className="toolbar-icon-btn" onClick={() => setShowSettings(true)} title="设置">
             <Settings size={15} />
           </button>
         </div>
       </header>
 
-      {/* Main Content Area */}
       <main className="main-stage">
         {view === 'papers' && (
           <IdeaTableView
             projects={projects}
             papers={papers}
             activeProjectId={activeProject?.id || null}
-            onOpenProjectCanvas={(projectId) => {
-              setActiveProjectId(projectId)
-              setView('canvas')
-            }}
+            onOpenProjectCanvas={openProjectCanvas}
             onCreateProject={handleCreateProject}
             onUpdateProject={handleUpdateProject}
             onDeleteProject={handleDeleteProject}
-            onSavePaperIdea={handleSavePaperIdea}
-            onAddArxivPaper={handleAddArxivPaper}
+            onPatchPaper={handlePatchPaper}
+            onOpenPaper={setOpenPaperId}
+            onTurnPaperIntoProject={handleTurnPaperIntoProject}
+            onImportArxiv={handleImportArxiv}
             onToast={showToast}
           />
+        )}
+
+        {view === 'canvas' && !activeProject && (
+          <div className="minimal-empty-card" style={{ margin: '80px auto' }}>
+            <div className="minimal-empty-title">还没有课题</div>
+            <button className="btn btn-primary btn-xs" onClick={() => setView('papers')}>
+              返回总表新建
+            </button>
+          </div>
         )}
 
         {view === 'canvas' && activeProject && settings && (
@@ -833,36 +972,40 @@ export const App: React.FC = () => {
               papers={papers}
               selectedNodeId={selectedNodeId}
               inlineEditNodeId={inlineEditNodeId}
-              disableDeleteKey={anyModalOpen}
+              disableShortcuts={anyModalOpen}
               canUndo={canUndo}
               canRedo={canRedo}
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-              onSelectNode={(id) => setSelectedNodeId(id)}
+              focusRequest={focusNode}
+              onUndo={() => void stepHistory('undo')}
+              onRedo={() => void stepHistory('redo')}
+              onSelectNode={setSelectedNodeId}
               onEditNode={(id) => {
                 setInlineEditNodeId(null)
                 setEditingNodeId(id)
               }}
               onClearInlineEdit={() => setInlineEditNodeId(null)}
-              onUpdateNodeQuick={(n) => handleUpdateNode(n, true)}
-              onCreateNodeAt={handleCreateNodeAt}
-              onForkNode={handleForkNode}
-              onPasteChildNode={handlePasteChildNode}
-              onAddSiblingNode={handleAddSiblingNode}
-              onOpenPaper={(paperId) => setCanvasPaperId(paperId)}
-              onDeleteCanvasItems={handleDeleteCanvasItems}
-              onLinkNodes={handleLinkNodes}
-              onUnlinkNodes={handleUnlinkNodes}
-              onLinkPaperToNode={handleLinkPaperToNode}
-              onUnlinkPaperFromNode={handleUnlinkPaperFromNode}
-              onUnpinPaper={handleUnpinPaper}
-              onPinPaperAt={(paperId, x, y) => handlePinPaperToCanvas(paperId, { x, y })}
-              onSaveCanvas={handleSaveCanvas}
-              onCopyBranchContext={handleCopyBranchContext}
+              onPatchNode={(id, patch, label) => void handlePatchNode(id, patch, label)}
+              onUpdateCanvas={(patch, label, undoable) => void handleUpdateCanvas(patch, label, undoable)}
+              onSetViewport={handleSetViewport}
+              onCreateNodeAt={(pos, parentId) => void handleCreateNodeAt(pos, parentId)}
+              onForkNode={(n) => void handleForkNode(n)}
+              onPasteChildNode={(n) => void handlePasteChildNode(n)}
+              onAddSiblingNode={(n) => void handleAddSiblingNode(n)}
+              onOpenPaper={setOpenPaperId}
+              onDeleteCanvasItems={(p) => void handleDeleteCanvasItems(p)}
+              onLinkNodes={(a, b) => void handleLinkNodes(a, b)}
+              onUnlinkNodes={(a, b) => void handleUnlinkNodes(a, b)}
+              onLinkPaperToNode={(p, n) => void handleLinkPaperToNode(p, n)}
+              onUnlinkPaperFromNode={(p, n) => void handleUnlinkPaperFromNode(p, n)}
+              onUnpinPaper={(p) => void handleUnpinPaper(p)}
+              onPinPaperAt={(p, x, y) => void handlePinPaperAt(p, x, y)}
+              onCopyBranchContext={(id) => void handleCopyBranchContext(id)}
               onFocusGitCommit={(hash) => {
-                setFocusCommitHash(hash)
+                setFocusCommit({ hash, nonce: Date.now() })
                 setGitSidebarOpen(true)
               }}
+              onDropFiles={(files, pos, targetId) => void handleDropFiles(files, pos, targetId)}
+              showCardMedia={settings.showCardMedia}
             />
 
             {gitSidebarOpen && (
@@ -872,16 +1015,22 @@ export const App: React.FC = () => {
                 codeGit={codeGit}
                 vaultGit={vaultGit}
                 selectedNode={selectedNode}
-                focusCommitHash={focusCommitHash}
+                focusCommit={focusCommit}
                 width={gitSidebarWidth}
                 onResizeWidth={setGitSidebarWidth}
                 onBindCodeRepo={handleBindCodeRepo}
+                onTrustRepo={handleTrustRepo}
+                onUnbindRepo={handleUnbindRepo}
                 onRefreshGit={reloadGit}
                 onBindCommitToNode={handleBindCommitToNode}
-                onCheckoutRef={handleCheckoutRef}
-                onCommitSnapshot={handleCommitSnapshot}
-                onInitGitRepo={handleInitGitRepo}
-                onFocusCanvasNode={(nodeId) => setSelectedNodeId(nodeId)}
+                onCheckout={handleCheckout}
+                onCommit={handleCommit}
+                onCreateBranch={handleCreateBranch}
+                onInitVaultGit={handleInitVaultGit}
+                onFocusCanvasNode={(nodeId) => {
+                  setSelectedNodeId(nodeId)
+                  setFocusNode({ nodeId, nonce: Date.now() })
+                }}
                 onOverlayChange={setSidebarOverlayOpen}
                 onToast={showToast}
               />
@@ -890,12 +1039,11 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Pure Single-Column Zen Card Editor */}
       {editingNode && activeProject && (
         <CardEditorModal
           node={editingNode}
           projectDir={activeProject.dirPath}
-          onSave={(n) => handleUpdateNode(n, true)}
+          onSave={handleSaveNode}
           onDelete={handleDeleteNode}
           onFork={handleForkNode}
           onCopyBranchContext={handleCopyBranchContext}
@@ -904,17 +1052,33 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Paper Detail Drawer when double-clicking a Paper card on Canvas */}
-      {canvasOpenPaper && (
+      {openPaper && settings && (
         <PaperDetailDrawer
-          paper={canvasOpenPaper}
-          onSavePaperIdea={handleSavePaperIdea}
-          onClose={() => setCanvasPaperId(null)}
+          paper={openPaper}
+          vaultPapersDir={`${settings.vaultPath}/papers`}
+          onSave={handleSavePaper}
+          onTurnIntoProject={view === 'papers' ? (p) => void handleTurnPaperIntoProject(p) : undefined}
+          onClose={() => setOpenPaperId(null)}
           onToast={showToast}
         />
       )}
 
-      {/* Minimal Settings Modal */}
+      {showSearch && (
+        <GlobalSearch
+          projects={projects}
+          papers={papers}
+          onClose={() => setShowSearch(false)}
+          onOpenProject={openProjectCanvas}
+          onOpenNode={(projectId, nodeId) => {
+            setActiveProjectId(projectId)
+            setView('canvas')
+            setSelectedNodeId(nodeId)
+            setFocusNode({ nodeId, nonce: Date.now() })
+          }}
+          onOpenPaper={setOpenPaperId}
+        />
+      )}
+
       {showSettings && settings && (
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
@@ -929,46 +1093,42 @@ export const App: React.FC = () => {
                 <label>Markdown Vault 目录</label>
                 <div className="inline-form">
                   <input type="text" readOnly value={settings.vaultPath} />
-                  <button
-                    className="btn btn-secondary btn-xs"
-                    onClick={async () => {
-                      const folder = await window.ideas.pickFolder('选择 Vault 目录')
-                      if (!folder) return
-                      const next = await window.ideas.saveSettings({ vaultPath: folder })
-                      setSettings(next)
-                      await reloadAll()
-                    }}
-                  >
+                  <button className="btn btn-secondary btn-xs" onClick={() => void changeVault()}>
                     更改
                   </button>
-                  <button
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => window.ideas.openPath(settings.vaultPath)}
-                  >
+                  <button className="btn btn-ghost btn-xs" onClick={() => window.ideas.openPath(settings.vaultPath).catch((err) => fail(err))}>
                     <FolderOpen size={13} />
                   </button>
                 </div>
               </div>
-
               <div className="field-group">
                 <label>Shiori 论文库目录</label>
                 <div className="inline-form">
                   <input type="text" readOnly value={settings.shioriPath} />
-                  <button
-                    className="btn btn-secondary btn-xs"
-                    onClick={async () => {
-                      const folder = await window.ideas.pickFolder('选择 Shiori 目录')
-                      if (!folder) return
-                      const next = await window.ideas.saveSettings({ shioriPath: folder })
-                      setSettings(next)
-                      await reloadAll()
-                    }}
-                  >
+                  <button className="btn btn-secondary btn-xs" onClick={() => void changeShiori()}>
                     更改
                   </button>
                 </div>
               </div>
-
+              <div className="field-group">
+                <label>画布卡片上的图片 / 视频</label>
+                <div className="segmented-control full">
+                  {(
+                    [
+                      [true, '展开显示缩略图'],
+                      [false, '收起（只显示数量）']
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={label}
+                      className={`seg-btn ${settings.showCardMedia === value ? 'active' : ''}`}
+                      onClick={async () => setSettings(await window.ideas.setShowCardMedia(value))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="field-group">
                 <label>主题</label>
                 <div className="segmented-control full">
@@ -977,18 +1137,10 @@ export const App: React.FC = () => {
                       ['dark', '深色'],
                       ['light', '浅色'],
                       ['sepia', '护眼'],
-                      ['system', '系统']
+                      ['system', '跟随系统']
                     ] as const
                   ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      className={`seg-btn ${settings.theme === mode ? 'active' : ''}`}
-                      onClick={async () => {
-                        const next = await window.ideas.saveSettings({ theme: mode })
-                        setSettings(next)
-                        applyTheme(next.theme)
-                      }}
-                    >
+                    <button key={mode} className={`seg-btn ${settings.theme === mode ? 'active' : ''}`} onClick={() => void setTheme(mode)}>
                       {label}
                     </button>
                   ))}
@@ -999,7 +1151,11 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {toast && <div className="toast-pill">{toast}</div>}
+      {toast && (
+        <div key={toast.id} className="toast-pill">
+          {toast.msg}
+        </div>
+      )}
     </div>
   )
 }

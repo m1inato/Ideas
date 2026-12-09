@@ -23,12 +23,16 @@ import {
   ChevronRight,
   ClipboardPaste,
   Copy,
+  Download,
   GitBranch,
   GitFork,
   Group,
+  Image as ImageIcon,
+  Play,
   LayoutGrid,
   Maximize2,
   Minus,
+  Paperclip,
   Pencil,
   Plus,
   Redo2,
@@ -37,23 +41,22 @@ import {
   Undo2,
   X
 } from 'lucide-react'
+import { NODE_STATUSES, nextQuickNodeStatus, nodeStatusOption } from '../../../shared/status'
 import type {
   CanvasNodePosition,
+  CanvasPatch,
   CanvasSection,
-  CanvasState,
-  NodeStatus,
+  CanvasViewport,
+  NodePatch,
   PaperRecord,
   ProjectRecord,
   ResearchNode
 } from '../../../shared/types'
-import {
-  computeAncestorPath,
-  computeAutoLayout,
-  PAPER_NODE_H,
-  PAPER_NODE_W,
-  RESEARCH_NODE_H,
-  RESEARCH_NODE_W
-} from '../lib/layout'
+import { cardMediaHeight, cardMediaItems, IMAGE_ONLY_LINE, type CardMediaItem } from '../lib/cardMedia'
+import { hasFiles } from '../lib/files'
+import { computeAncestorPath, computeAutoLayout, PAPER_NODE_H, PAPER_NODE_W, RESEARCH_NODE_H, RESEARCH_NODE_W } from '../lib/layout'
+import { MediaLightbox } from './MediaLightbox'
+import { MetricChips } from './MetricChips'
 
 interface ResearchCardData extends Record<string, unknown> {
   node: ResearchNode
@@ -73,6 +76,9 @@ interface ResearchCardData extends Record<string, unknown> {
   onCancelInlineTitle: () => void
   onCopyContext: (nodeId: string) => void
   onClickGit: (hash: string) => void
+  media: CardMediaItem[]
+  showMedia: boolean
+  onPreviewMedia: (items: CardMediaItem[], index: number) => void
 }
 
 interface PaperCardData extends Record<string, unknown> {
@@ -94,26 +100,14 @@ interface SectionCardData extends Record<string, unknown> {
 
 const SECTION_COLORS: CanvasSection['color'][] = ['neutral', 'blue', 'green', 'amber', 'purple']
 
-function nodeToLight(status: NodeStatus): 'green' | 'blue' | 'red' {
-  if (status === 'promising' || status === 'merged') return 'green'
-  if (status === 'abandoned' || status === 'paused') return 'red'
-  return 'blue'
-}
-
-function nextNodeLightStatus(status: NodeStatus): NodeStatus {
-  const cur = nodeToLight(status)
-  if (cur === 'blue') return 'promising'
-  if (cur === 'green') return 'abandoned'
-  return 'active'
-}
-
-function summarizeMarkdownBody(body: string): string[] {
+function summarizeMarkdownBody(body: string, max: number, hideImages: boolean): string[] {
   if (!body.trim()) return []
   return body
     .split('\n')
-    .map((line) => line.replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '· ').trim())
+    .filter((line) => !(hideImages && IMAGE_ONLY_LINE.test(line)))
+    .map((line) => line.replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+(\[[ x]\]\s+)?/, '· ').replace(/!\[[^\]]*\]\([^)]*\)/g, '[图片]').trim())
     .filter((line) => line.length > 0 && !line.startsWith('```'))
-    .slice(0, 3)
+    .slice(0, max)
 }
 
 const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, selected }) => {
@@ -134,36 +128,46 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
     onCommitInlineTitle,
     onCancelInlineTitle,
     onCopyContext,
-    onClickGit
+    onClickGit,
+    media,
+    showMedia,
+    onPreviewMedia
   } = data
   const [titleDraft, setTitleDraft] = useState(node.title)
   const inputRef = useRef<HTMLInputElement>(null)
+  const committedRef = useRef(false)
+
+  useEffect(() => setTitleDraft(node.title), [node.title])
 
   useEffect(() => {
-    setTitleDraft(node.title)
-  }, [node.title])
-
-  useEffect(() => {
-    if (isInlineEditing) {
-      setTimeout(() => {
-        inputRef.current?.focus()
-        inputRef.current?.select()
-      }, 10)
-    }
+    if (!isInlineEditing) return
+    committedRef.current = false
+    const t = setTimeout(() => {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    }, 10)
+    return () => clearTimeout(t)
   }, [isInlineEditing])
+
+  const commitOnce = (value: string): void => {
+    if (committedRef.current) return
+    committedRef.current = true
+    onCommitInlineTitle(node, value)
+  }
 
   const targetPos = direction === 'LR' ? Position.Left : Position.Top
   const sourcePos = direction === 'LR' ? Position.Right : Position.Bottom
-  const excerptLines = useMemo(() => summarizeMarkdownBody(node.body), [node.body])
+  const thumbs = showMedia ? media : []
+  const excerptLines = useMemo(
+    () => summarizeMarkdownBody(node.body, thumbs.length > 0 ? 2 : node.metrics.length > 0 ? 2 : 3, thumbs.length > 0),
+    [node.body, node.metrics.length, thumbs.length]
+  )
+  const statusOpt = nodeStatusOption(node.status)
+  const deadEnd = node.status === 'abandoned' || node.status === 'paused'
 
   return (
     <div
-      className={[
-        'calm-card',
-        selected ? 'is-selected' : '',
-        hasFocus && !isInLineage ? 'is-dimmed' : '',
-        node.status === 'abandoned' ? 'is-abandoned' : ''
-      ].join(' ')}
+      className={['calm-card', selected ? 'is-selected' : '', hasFocus && !isInLineage ? 'is-dimmed' : '', node.status === 'abandoned' ? 'is-abandoned' : ''].join(' ')}
       onDoubleClick={(e) => {
         e.stopPropagation()
         if (!isInlineEditing) onEdit(node.id)
@@ -173,12 +177,12 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
 
       <div className="calm-card-head">
         <button
-          className={`signal-dot light-${nodeToLight(node.status)} active card-light-btn nodrag`}
+          className={`signal-dot light-${statusOpt.light} active card-light-btn nodrag`}
           onClick={(e) => {
             e.stopPropagation()
             onCycleLight(node)
           }}
-          title="点击切换 蓝 / 绿 / 红 灯"
+          title={`${statusOpt.label} · 点击切换 进行中 / 有希望 / 已放弃（右键或编辑器里可选全部状态）`}
         />
         {isInlineEditing ? (
           <input
@@ -186,14 +190,15 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
             className="calm-inline-title-input nodrag"
             value={titleDraft}
             onChange={(e) => setTitleDraft(e.target.value)}
-            onBlur={() => onCommitInlineTitle(node, titleDraft)}
+            onBlur={() => commitOnce(titleDraft)}
             onKeyDown={(e) => {
               e.stopPropagation()
               if (e.key === 'Enter') {
                 e.preventDefault()
-                onCommitInlineTitle(node, titleDraft)
+                commitOnce(titleDraft)
               } else if (e.key === 'Escape') {
                 e.preventDefault()
+                committedRef.current = true
                 setTitleDraft(node.title)
                 onCancelInlineTitle()
               }
@@ -214,34 +219,84 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
         </div>
       )}
 
+      {thumbs.length > 0 && !isInlineEditing && (
+        <div className={`card-media count-${Math.min(thumbs.length, 3)} nodrag`}>
+          {thumbs.slice(0, 3).map((m, i) => (
+            <button
+              key={m.url}
+              className="card-media-item"
+              onClick={(e) => {
+                e.stopPropagation()
+                onPreviewMedia(thumbs, i)
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              title={m.label}
+            >
+              {m.kind === 'video' ? <video src={m.url} muted preload="metadata" /> : <img src={m.url} alt={m.label} loading="lazy" draggable={false} />}
+              {m.kind === 'video' && (
+                <span className="card-media-play">
+                  <Play size={14} />
+                </span>
+              )}
+              {i === 2 && thumbs.length > 3 && <span className="card-media-more">+{thumbs.length - 3}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {node.metrics.length > 0 && <MetricChips metrics={node.metrics} max={3} className="calm-card-metrics" />}
+
+      {deadEnd && node.failureReason && (
+        <div className="calm-card-failure truncate" title={node.failureReason}>
+          ✗ {node.failureReason}
+        </div>
+      )}
+
       <div className="calm-card-bottom">
-        {node.gitCommit ? (
-          <div className="calm-git-wrap nodrag">
+        <div className="calm-card-badges nodrag">
+          {node.gitCommit && (
+            <div className="calm-git-wrap">
+              <button
+                className="calm-git-link"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onClickGit(node.gitCommit!)
+                }}
+                title="在右侧 Git 边栏定位此提交"
+              >
+                <GitBranch size={11} />
+                {node.gitCommit.slice(0, 7)}
+              </button>
+              <button
+                className="calm-git-unbind"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onUnbindGit(node)
+                }}
+                title="解绑此 Git Commit"
+              >
+                <X size={10} />
+              </button>
+            </div>
+          )}
+          {!showMedia && media.length > 0 && (
             <button
-              className="calm-git-link"
+              className="calm-badge"
               onClick={(e) => {
                 e.stopPropagation()
-                onClickGit(node.gitCommit!)
+                onPreviewMedia(media, 0)
               }}
-              title="在右侧 Git 边栏定位此提交"
+              title={`${media.length} 张图片 / 视频（点击预览；可在设置中改为在卡片上展开）`}
             >
-              <GitBranch size={11} />
-              {node.gitCommit.slice(0, 7)}
+              <ImageIcon size={10} /> {media.length}
             </button>
-            <button
-              className="calm-git-unbind"
-              onClick={(e) => {
-                e.stopPropagation()
-                onUnbindGit(node)
-              }}
-              title="解绑此 Git Commit"
-            >
-              <X size={10} />
-            </button>
-          </div>
-        ) : (
-          <span />
-        )}
+          )}
+          {node.media.some((m) => m.kind === 'link') && (
+            <span className="calm-badge is-static" title="文件附件">
+              <Paperclip size={10} /> {node.media.filter((m) => m.kind === 'link').length}
+            </span>
+          )}
+        </div>
         <div className="calm-card-hover nodrag">
           {hasChildren && (
             <button
@@ -299,14 +354,9 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ data, s
 const PaperNodeCard: React.FC<NodeProps<Node<PaperCardData>>> = ({ data, selected }) => {
   const { paper, isInLineage, hasFocus, direction, onOpenPaper, onUnpin } = data
   const sourcePos = direction === 'LR' ? Position.Right : Position.Bottom
-
   return (
     <div
-      className={[
-        'calm-paper-card',
-        selected ? 'is-selected' : '',
-        hasFocus && !isInLineage ? 'is-dimmed' : ''
-      ].join(' ')}
+      className={['calm-paper-card', selected ? 'is-selected' : '', hasFocus && !isInLineage ? 'is-dimmed' : ''].join(' ')}
       onDoubleClick={(e) => {
         e.stopPropagation()
         onOpenPaper(paper.id)
@@ -328,9 +378,7 @@ const PaperNodeCard: React.FC<NodeProps<Node<PaperCardData>>> = ({ data, selecte
         </button>
       </div>
       {(paper.idea.keyMechanism || paper.venue) && (
-        <div className="calm-paper-sub truncate">
-          {paper.idea.keyMechanism || [paper.venue, paper.year].filter(Boolean).join(' · ')}
-        </div>
+        <div className="calm-paper-sub truncate">{paper.idea.keyMechanism || [paper.venue, paper.year].filter(Boolean).join(' · ')}</div>
       )}
       <Handle type="source" position={sourcePos} className="rf-handle subtle-handle paper-handle" />
     </div>
@@ -341,10 +389,13 @@ const SectionNodeCard: React.FC<NodeProps<Node<SectionCardData>>> = ({ data, sel
   const { section, onRename, onCycleColor, onDelete, onResizeEnd } = data
   const [editing, setEditing] = useState(false)
   const [titleDraft, setTitleDraft] = useState(section.title)
+  useEffect(() => setTitleDraft(section.title), [section.title])
 
-  useEffect(() => {
-    setTitleDraft(section.title)
-  }, [section.title])
+  const commit = (): void => {
+    setEditing(false)
+    const next = titleDraft.trim() || '分组'
+    if (next !== section.title) onRename(section.id, next)
+  }
 
   return (
     <div className={`rf-section-box improved-section tint-${section.color} ${selected ? 'is-selected' : ''}`}>
@@ -354,11 +405,8 @@ const SectionNodeCard: React.FC<NodeProps<Node<SectionCardData>>> = ({ data, sel
         isVisible={selected}
         lineClassName="section-resize-line"
         handleClassName="section-resize-handle"
-        onResizeEnd={(_e, params) =>
-          onResizeEnd(section.id, Math.round(params.width), Math.round(params.height))
-        }
+        onResizeEnd={(_e, params) => onResizeEnd(section.id, Math.round(params.width), Math.round(params.height))}
       />
-      {/* Only the header bar is pointer-active & draggable — interior never blocks cards! */}
       <div className="rf-section-header improved-section-header">
         {editing ? (
           <input
@@ -366,15 +414,13 @@ const SectionNodeCard: React.FC<NodeProps<Node<SectionCardData>>> = ({ data, sel
             autoFocus
             value={titleDraft}
             onChange={(e) => setTitleDraft(e.target.value)}
-            onBlur={() => {
-              setEditing(false)
-              onRename(section.id, titleDraft.trim() || '分组')
-            }}
+            onBlur={commit}
             onKeyDown={(e) => {
               e.stopPropagation()
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter') commit()
+              if (e.key === 'Escape') {
+                setTitleDraft(section.title)
                 setEditing(false)
-                onRename(section.id, titleDraft.trim() || '分组')
               }
             }}
           />
@@ -415,11 +461,7 @@ const SectionNodeCard: React.FC<NodeProps<Node<SectionCardData>>> = ({ data, sel
   )
 }
 
-const nodeTypes = {
-  research: ResearchNodeCard,
-  paper: PaperNodeCard,
-  section: SectionNodeCard
-}
+const nodeTypes = { research: ResearchNodeCard, paper: PaperNodeCard, section: SectionNodeCard }
 
 interface ContextMenuState {
   x: number
@@ -433,34 +475,37 @@ interface CanvasViewProps {
   papers: PaperRecord[]
   selectedNodeId: string | null
   inlineEditNodeId: string | null
-  disableDeleteKey?: boolean
+  /** A modal is open — canvas keyboard shortcuts are off */
+  disableShortcuts?: boolean
   canUndo: boolean
   canRedo: boolean
+  focusRequest: { nodeId: string; nonce: number } | null
   onUndo: () => void
   onRedo: () => void
   onSelectNode: (nodeId: string | null) => void
   onEditNode: (nodeId: string) => void
   onClearInlineEdit: () => void
-  onUpdateNodeQuick: (node: ResearchNode) => void
+  onPatchNode: (nodeId: string, patch: NodePatch, label: string) => void
+  onUpdateCanvas: (patch: CanvasPatch, label: string, undoable?: boolean) => void
+  onSetViewport: (viewport: CanvasViewport) => void
   onCreateNodeAt: (pos: CanvasNodePosition, parentId?: string) => void
   onForkNode: (parentNode: ResearchNode) => void
   onPasteChildNode: (parentNode: ResearchNode) => void
   onAddSiblingNode: (node: ResearchNode) => void
   onOpenPaper: (paperId: string) => void
-  onDeleteCanvasItems: (payload: {
-    researchIds: string[]
-    paperIds: string[]
-    sectionIds: string[]
-  }) => void
+  onDeleteCanvasItems: (payload: { researchIds: string[]; paperIds: string[]; sectionIds: string[] }) => void
   onLinkNodes: (parentId: string, childId: string) => void
   onUnlinkNodes: (parentId: string, childId: string) => void
   onLinkPaperToNode: (paperId: string, nodeId: string) => void
   onUnlinkPaperFromNode: (paperId: string, nodeId: string) => void
   onUnpinPaper: (paperId: string) => void
   onPinPaperAt: (paperId: string, x: number, y: number) => void
-  onSaveCanvas: (canvas: CanvasState, recordUndo?: boolean) => void
   onCopyBranchContext: (nodeId: string) => void
   onFocusGitCommit: (hash: string) => void
+  /** targetNodeId: the files were dropped onto this card (attach to it) */
+  onDropFiles: (files: File[], pos: CanvasNodePosition, targetNodeId?: string) => void
+  /** Global setting: show image / video thumbnails on cards */
+  showCardMedia: boolean
 }
 
 const CanvasInner: React.FC<CanvasViewProps> = ({
@@ -468,15 +513,18 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   papers,
   selectedNodeId,
   inlineEditNodeId,
-  disableDeleteKey,
+  disableShortcuts,
   canUndo,
   canRedo,
+  focusRequest,
   onUndo,
   onRedo,
   onSelectNode,
   onEditNode,
   onClearInlineEdit,
-  onUpdateNodeQuick,
+  onPatchNode,
+  onUpdateCanvas,
+  onSetViewport,
   onCreateNodeAt,
   onForkNode,
   onPasteChildNode,
@@ -489,9 +537,10 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   onUnlinkPaperFromNode,
   onUnpinPaper,
   onPinPaperAt,
-  onSaveCanvas,
   onCopyBranchContext,
-  onFocusGitCommit
+  onFocusGitCommit,
+  onDropFiles,
+  showCardMedia
 }) => {
   const reactFlow = useReactFlow()
   const viewport = useViewport()
@@ -502,12 +551,20 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   const [canvasSearchQuery, setCanvasSearchQuery] = useState('')
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [selectedCount, setSelectedCount] = useState(0)
+  const [dropActive, setDropActive] = useState(false)
+  const [preview, setPreview] = useState<{ items: CardMediaItem[]; index: number } | null>(null)
+  const openPreview = useCallback((items: CardMediaItem[], index: number) => setPreview({ items, index }), [])
+  const mediaByNode = useMemo(
+    () => new Map(project.nodes.map((n) => [n.id, cardMediaItems(n, project.dirPath)])),
+    [project.nodes, project.dirPath]
+  )
+  const heightOf = useCallback(
+    (n: ResearchNode) => RESEARCH_NODE_H + (showCardMedia ? cardMediaHeight(mediaByNode.get(n.id)?.length ?? 0) : 0),
+    [showCardMedia, mediaByNode]
+  )
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  // Track wire drag source so dropping a wire on empty canvas spawns a new connected node!
   const connectingSourceRef = useRef<string | null>(null)
-
-  // Track section drag so all cards inside move smoothly together!
+  const draggingRef = useRef(false)
   const sectionDragRef = useRef<{
     sectionId: string
     startPos: CanvasNodePosition
@@ -515,39 +572,27 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   } | null>(null)
 
   const direction = project.canvas.direction || 'LR'
-  const sections = project.canvas.sections || []
-  const collapsedSet = useMemo(
-    () => new Set(project.canvas.collapsedNodes || []),
-    [project.canvas.collapsedNodes]
-  )
+  const sections = useMemo(() => project.canvas.sections || [], [project.canvas.sections])
+  const collapsedSet = useMemo(() => new Set(project.canvas.collapsedNodes || []), [project.canvas.collapsedNodes])
   const paperMap = useMemo(() => new Map(papers.map((p) => [p.id, p])), [papers])
 
-  // Compute children map + which nodes are hidden under collapsed subtrees
   const { childrenMap, hiddenNodeIds, hiddenDescendantCountMap } = useMemo(() => {
     const cMap = new Map<string, string[]>()
     for (const n of project.nodes) {
-      for (const pid of n.parents) {
-        const arr = cMap.get(pid) || []
-        arr.push(n.id)
-        cMap.set(pid, arr)
-      }
+      for (const pid of n.parents) cMap.set(pid, [...(cMap.get(pid) || []), n.id])
     }
-
-    // A node is hidden if it has at least one parent AND every parent is either collapsed or hidden
     const hidden = new Set<string>()
     let changed = true
     while (changed) {
       changed = false
       for (const n of project.nodes) {
         if (hidden.has(n.id) || n.parents.length === 0) continue
-        const allBlocked = n.parents.every((pid) => collapsedSet.has(pid) || hidden.has(pid))
-        if (allBlocked) {
+        if (n.parents.every((pid) => collapsedSet.has(pid) || hidden.has(pid))) {
           hidden.add(n.id)
           changed = true
         }
       }
     }
-
     const countMap = new Map<string, number>()
     for (const cid of collapsedSet) {
       const seen = new Set<string>()
@@ -560,133 +605,85 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       }
       countMap.set(cid, seen.size)
     }
-
     return { childrenMap: cMap, hiddenNodeIds: hidden, hiddenDescendantCountMap: countMap }
   }, [project.nodes, collapsedSet])
 
   const handleToggleCollapse = useCallback(
     (nodeId: string) => {
-      const current = project.canvas.collapsedNodes || []
-      const next = current.includes(nodeId)
-        ? current.filter((id) => id !== nodeId)
-        : [...current, nodeId]
-      onSaveCanvas({ ...project.canvas, collapsedNodes: next }, true)
+      const collapsed = (project.canvas.collapsedNodes || []).includes(nodeId)
+      onUpdateCanvas(collapsed ? { expand: [nodeId] } : { collapse: [nodeId] }, collapsed ? '展开子树' : '折叠子树')
     },
-    [project.canvas, onSaveCanvas]
+    [project.canvas.collapsedNodes, onUpdateCanvas]
   )
 
   const handleUnbindGit = useCallback(
-    (node: ResearchNode) => {
-      onUpdateNodeQuick({ ...node, gitCommit: undefined, gitBranch: undefined })
-    },
-    [onUpdateNodeQuick]
+    (node: ResearchNode) => onPatchNode(node.id, { set: { gitCommit: null, gitBranch: null } }, '解绑 Git'),
+    [onPatchNode]
   )
 
-  const { ancestorIds, ancestorEdgeIds } = useMemo(
-    () => computeAncestorPath(project.nodes, selectedNodeId),
-    [project.nodes, selectedNodeId]
-  )
+  const { ancestorIds, ancestorEdgeIds } = useMemo(() => computeAncestorPath(project.nodes, selectedNodeId), [project.nodes, selectedNodeId])
 
   const lineagePaperIds = useMemo(() => {
     const s = new Set<string>()
-    for (const rn of project.nodes) {
-      if (ancestorIds.has(rn.id)) {
-        for (const pid of rn.papers) s.add(pid)
-      }
-    }
+    for (const rn of project.nodes) if (ancestorIds.has(rn.id)) for (const pid of rn.papers) s.add(pid)
     return s
   }, [project.nodes, ancestorIds])
 
   const getViewportCenter = useCallback((): CanvasNodePosition => {
     const rect = wrapperRef.current?.getBoundingClientRect()
     if (!rect) return { x: 240, y: 180 }
-    const p = reactFlow.screenToFlowPosition({
-      x: rect.left + rect.width / 2,
-      y: rect.top + rect.height / 2
-    })
+    const p = reactFlow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
     return { x: Math.round(p.x - RESEARCH_NODE_W / 2), y: Math.round(p.y - RESEARCH_NODE_H / 2) }
   }, [reactFlow])
 
-  const handleRenameSection = useCallback(
-    (id: string, title: string) => {
-      onSaveCanvas(
-        {
-          ...project.canvas,
-          sections: (project.canvas.sections || []).map((s) => (s.id === id ? { ...s, title } : s))
-        },
-        true
-      )
+  const updateSection = useCallback(
+    (id: string, patch: Partial<CanvasSection>, label: string) => {
+      const s = sections.find((x) => x.id === id)
+      if (s) onUpdateCanvas({ upsertSections: [{ ...s, ...patch }] }, label)
     },
-    [project.canvas, onSaveCanvas]
+    [sections, onUpdateCanvas]
   )
 
+  const handleRenameSection = useCallback((id: string, title: string) => updateSection(id, { title }, '重命名分组'), [updateSection])
   const handleCycleSectionColor = useCallback(
     (id: string) => {
-      onSaveCanvas(
-        {
-          ...project.canvas,
-          sections: (project.canvas.sections || []).map((s) => {
-            if (s.id !== id) return s
-            const idx = SECTION_COLORS.indexOf(s.color)
-            return { ...s, color: SECTION_COLORS[(idx + 1) % SECTION_COLORS.length] }
-          })
-        },
-        true
-      )
+      const s = sections.find((x) => x.id === id)
+      if (!s) return
+      const idx = SECTION_COLORS.indexOf(s.color)
+      updateSection(id, { color: SECTION_COLORS[(idx + 1) % SECTION_COLORS.length] }, '分组底色')
     },
-    [project.canvas, onSaveCanvas]
+    [sections, updateSection]
   )
-
-  const handleDeleteSection = useCallback(
-    (id: string) => {
-      onSaveCanvas(
-        {
-          ...project.canvas,
-          sections: (project.canvas.sections || []).filter((s) => s.id !== id)
-        },
-        true
-      )
-    },
-    [project.canvas, onSaveCanvas]
-  )
-
+  const handleDeleteSection = useCallback((id: string) => onUpdateCanvas({ removeSections: [id] }, '删除分组'), [onUpdateCanvas])
   const handleResizeSection = useCallback(
-    (id: string, width: number, height: number) => {
-      onSaveCanvas(
-        {
-          ...project.canvas,
-          sections: (project.canvas.sections || []).map((s) =>
-            s.id === id ? { ...s, width, height } : s
-          )
-        },
-        true
-      )
-    },
-    [project.canvas, onSaveCanvas]
+    (id: string, width: number, height: number) => updateSection(id, { width, height }, '调整分组大小'),
+    [updateSection]
   )
 
   const handleCommitInlineTitle = useCallback(
     (node: ResearchNode, nextTitle: string) => {
       const trimmed = nextTitle.trim()
       onClearInlineEdit()
-      if (trimmed && trimmed !== node.title) {
-        onUpdateNodeQuick({ ...node, title: trimmed })
-      }
+      if (trimmed && trimmed !== node.title) onPatchNode(node.id, { set: { title: trimmed } }, '重命名节点')
     },
-    [onClearInlineEdit, onUpdateNodeQuick]
+    [onClearInlineEdit, onPatchNode]
   )
 
   const handleCycleLight = useCallback(
-    (node: ResearchNode) => {
-      onUpdateNodeQuick({ ...node, status: nextNodeLightStatus(node.status) })
-    },
-    [onUpdateNodeQuick]
+    (node: ResearchNode) => onPatchNode(node.id, { set: { status: nextQuickNodeStatus(node.status) } }, '修改状态'),
+    [onPatchNode]
   )
+
+  // Full dagre layout only when some card has no saved position — not on every click
+  const fallbackLayout = useMemo(() => {
+    const positions = project.canvas.positions
+    const missing =
+      project.nodes.some((n) => !positions[n.id]) || project.canvas.pinnedPapers.some((pid) => !positions[`paper:${pid}`])
+    return missing ? computeAutoLayout(project.nodes, project.canvas.pinnedPapers, direction, heightOf) : {}
+  }, [project.nodes, project.canvas.positions, project.canvas.pinnedPapers, direction])
 
   const computedNodes = useMemo<Node[]>(() => {
     const out: Node[] = []
-    const fallbackLayout = computeAutoLayout(project.nodes, project.canvas.pinnedPapers, direction)
-
     for (const sec of sections) {
       out.push({
         id: sec.id,
@@ -704,22 +701,18 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         } satisfies SectionCardData
       })
     }
-
     for (const rn of project.nodes) {
       if (hiddenNodeIds.has(rn.id)) continue
-      const pos = project.canvas.positions[rn.id] || fallbackLayout[rn.id] || { x: 100, y: 120 }
-      const childList = childrenMap.get(rn.id) || []
       out.push({
         id: rn.id,
         type: 'research',
-        position: pos,
-        selected: rn.id === selectedNodeId,
+        position: project.canvas.positions[rn.id] || fallbackLayout[rn.id] || { x: 100, y: 120 },
         data: {
           node: rn,
           isInLineage: ancestorIds.has(rn.id),
           hasFocus: Boolean(selectedNodeId),
           isInlineEditing: inlineEditNodeId === rn.id,
-          hasChildren: childList.length > 0,
+          hasChildren: (childrenMap.get(rn.id) || []).length > 0,
           isCollapsed: collapsedSet.has(rn.id),
           hiddenDescendantCount: hiddenDescendantCountMap.get(rn.id) || 0,
           direction,
@@ -731,20 +724,21 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           onCommitInlineTitle: handleCommitInlineTitle,
           onCancelInlineTitle: onClearInlineEdit,
           onCopyContext: onCopyBranchContext,
-          onClickGit: onFocusGitCommit
+          onClickGit: onFocusGitCommit,
+          media: mediaByNode.get(rn.id) ?? [],
+          showMedia: showCardMedia,
+          onPreviewMedia: openPreview
         } satisfies ResearchCardData
       })
     }
-
     for (const pid of new Set(project.canvas.pinnedPapers)) {
       const paper = paperMap.get(pid)
       if (!paper) continue
       const rfId = `paper:${pid}`
-      const pos = project.canvas.positions[rfId] || fallbackLayout[rfId] || { x: 60, y: 20 }
       out.push({
         id: rfId,
         type: 'paper',
-        position: pos,
+        position: project.canvas.positions[rfId] || fallbackLayout[rfId] || { x: 60, y: 20 },
         data: {
           paper,
           isInLineage: lineagePaperIds.has(pid),
@@ -755,13 +749,13 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         } satisfies PaperCardData
       })
     }
-
     return out
   }, [
     sections,
     project.nodes,
     project.canvas.positions,
     project.canvas.pinnedPapers,
+    fallbackLayout,
     hiddenNodeIds,
     childrenMap,
     collapsedSet,
@@ -789,25 +783,35 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     handleResizeSection
   ])
 
-  const [rfNodes, setRfNodes, onNodesChange] = useNodesState(computedNodes)
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([])
+  const lastSelectedRef = useRef<string | null | undefined>(undefined)
 
+  // Sync without throwing away React Flow's measurements (which would hide every card for a frame)
+  // or a multi-selection; never while a drag is in progress.
   useEffect(() => {
-    setRfNodes(computedNodes)
-  }, [computedNodes, setRfNodes])
+    if (draggingRef.current) return
+    const selectionChanged = lastSelectedRef.current !== selectedNodeId
+    lastSelectedRef.current = selectedNodeId
+    setRfNodes((prev) => {
+      const prevMap = new Map(prev.map((n) => [n.id, n]))
+      return computedNodes.map((n) => {
+        const p = prevMap.get(n.id)
+        const selected = n.type === 'research' && selectionChanged ? n.id === selectedNodeId : Boolean(p?.selected)
+        return p?.measured ? { ...n, selected, measured: p.measured } : { ...n, selected }
+      })
+    })
+  }, [computedNodes, selectedNodeId, setRfNodes])
 
   const rfEdges = useMemo<Edge[]>(() => {
     const edges: Edge[] = []
     const nodeIds = new Set(project.nodes.map((n) => n.id))
     const pinnedSet = new Set(project.canvas.pinnedPapers)
-
     for (const rn of project.nodes) {
       if (hiddenNodeIds.has(rn.id)) continue
       for (const pid of rn.parents) {
         if (!nodeIds.has(pid) || hiddenNodeIds.has(pid)) continue
         const edgeId = `branch:${pid}->${rn.id}`
         const isLineage = ancestorEdgeIds.has(edgeId)
-        const dimmed = Boolean(selectedNodeId) && !isLineage
-        const isAbandoned = rn.status === 'abandoned'
         edges.push({
           id: edgeId,
           source: pid,
@@ -816,8 +820,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           style: {
             stroke: isLineage ? 'hsl(var(--primary))' : 'hsl(var(--border-strong))',
             strokeWidth: isLineage ? 2 : 1.35,
-            strokeDasharray: isAbandoned ? '4 4' : undefined,
-            opacity: dimmed ? 0.22 : 0.85
+            strokeDasharray: rn.status === 'abandoned' ? '4 4' : undefined,
+            opacity: selectedNodeId && !isLineage ? 0.22 : 0.85
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -827,7 +831,6 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           }
         })
       }
-
       for (const paperId of rn.papers) {
         if (!pinnedSet.has(paperId)) continue
         const isLineagePaper = ancestorIds.has(rn.id)
@@ -837,9 +840,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           target: rn.id,
           type: 'default',
           style: {
-            stroke: isLineagePaper
-              ? 'hsl(var(--primary) / 0.65)'
-              : 'hsl(var(--faint-foreground) / 0.42)',
+            stroke: isLineagePaper ? 'hsl(var(--primary) / 0.65)' : 'hsl(var(--faint-foreground) / 0.42)',
             strokeWidth: 1.25,
             strokeDasharray: '4 4',
             opacity: selectedNodeId && !isLineagePaper ? 0.22 : 1
@@ -847,20 +848,15 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         })
       }
     }
-
     return edges
   }, [project.nodes, project.canvas.pinnedPapers, hiddenNodeIds, ancestorEdgeIds, ancestorIds, selectedNodeId])
 
-  // Wrap currently selected cards into a neatly padded Section (⌘G) or spawn centered section
   const handleAddOrWrapSection = useCallback(() => {
-    const selectedCards = rfNodes.filter(
-      (n) => n.selected && (n.type === 'research' || n.type === 'paper')
-    )
+    const selectedCards = rfNodes.filter((n) => n.selected && (n.type === 'research' || n.type === 'paper'))
     let x: number
     let y: number
     let width: number
     let height: number
-
     if (selectedCards.length > 0) {
       const padX = 28
       const padTop = 48
@@ -888,7 +884,6 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       width = 420
       height = 280
     }
-
     const next: CanvasSection = {
       id: `sec-${Date.now().toString(36)}`,
       title: selectedCards.length > 0 ? `分组 (${selectedCards.length})` : '阶段分组',
@@ -898,12 +893,12 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       width,
       height
     }
-    onSaveCanvas({ ...project.canvas, sections: [...sections, next] }, true)
-  }, [rfNodes, getViewportCenter, project.canvas, sections, onSaveCanvas])
+    onUpdateCanvas({ upsertSections: [next] }, '新建分组')
+  }, [rfNodes, getViewportCenter, onUpdateCanvas])
 
-  // Section Dragging: automatically carry all cards whose centers lie inside the Section!
   const handleNodeDragStart = useCallback(
     (_event: unknown, draggedNode: Node) => {
+      draggingRef.current = true
       if (draggedNode.type !== 'section') {
         sectionDragRef.current = null
         return
@@ -921,29 +916,22 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           contained.push({ id: n.id, startPos: { x: n.position.x, y: n.position.y } })
         }
       }
-      sectionDragRef.current = {
-        sectionId: sec.id,
-        startPos: { x: draggedNode.position.x, y: draggedNode.position.y },
-        contained
-      }
+      sectionDragRef.current = { sectionId: sec.id, startPos: { x: draggedNode.position.x, y: draggedNode.position.y }, contained }
     },
     [sections, rfNodes]
   )
 
   const handleNodeDrag = useCallback(
     (_event: unknown, draggedNode: Node) => {
-      const dragInfo = sectionDragRef.current
-      if (!dragInfo || draggedNode.id !== dragInfo.sectionId || dragInfo.contained.length === 0) {
-        return
-      }
-      const dx = draggedNode.position.x - dragInfo.startPos.x
-      const dy = draggedNode.position.y - dragInfo.startPos.y
-      const map = new Map(dragInfo.contained.map((c) => [c.id, c.startPos]))
+      const info = sectionDragRef.current
+      if (!info || draggedNode.id !== info.sectionId || info.contained.length === 0) return
+      const dx = draggedNode.position.x - info.startPos.x
+      const dy = draggedNode.position.y - info.startPos.y
+      const map = new Map(info.contained.map((c) => [c.id, c.startPos]))
       setRfNodes((prev) =>
         prev.map((n) => {
           const base = map.get(n.id)
-          if (!base) return n
-          return { ...n, position: { x: base.x + dx, y: base.y + dy } }
+          return base ? { ...n, position: { x: base.x + dx, y: base.y + dy } } : n
         })
       )
     },
@@ -952,53 +940,31 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
 
   const handleNodeDragStop = useCallback(
     (_event: unknown, draggedNode: Node, allDragged: Node[]) => {
-      const dragInfo = sectionDragRef.current
+      draggingRef.current = false
+      const info = sectionDragRef.current
+      sectionDragRef.current = null
+      const positions: Record<string, CanvasNodePosition> = {}
       if (draggedNode.type === 'section') {
-        const dx = dragInfo ? draggedNode.position.x - dragInfo.startPos.x : 0
-        const dy = dragInfo ? draggedNode.position.y - dragInfo.startPos.y : 0
-        const nextPositions = { ...project.canvas.positions }
-        if (dragInfo && dragInfo.contained.length > 0) {
-          for (const c of dragInfo.contained) {
-            nextPositions[c.id] = {
-              x: Math.round(c.startPos.x + dx),
-              y: Math.round(c.startPos.y + dy)
-            }
-          }
-        }
-        sectionDragRef.current = null
-        onSaveCanvas(
+        const dx = info ? draggedNode.position.x - info.startPos.x : 0
+        const dy = info ? draggedNode.position.y - info.startPos.y : 0
+        for (const c of info?.contained ?? []) positions[c.id] = { x: Math.round(c.startPos.x + dx), y: Math.round(c.startPos.y + dy) }
+        const sec = sections.find((s) => s.id === draggedNode.id)
+        onUpdateCanvas(
           {
-            ...project.canvas,
-            positions: nextPositions,
-            sections: (project.canvas.sections || []).map((s) =>
-              s.id === draggedNode.id
-                ? {
-                    ...s,
-                    x: Math.round(draggedNode.position.x),
-                    y: Math.round(draggedNode.position.y)
-                  }
-                : s
-            )
+            positions,
+            upsertSections: sec ? [{ ...sec, x: Math.round(draggedNode.position.x), y: Math.round(draggedNode.position.y) }] : []
           },
-          true
+          '移动分组'
         )
         return
       }
-
-      // Support multi-selected cards dragged together!
       const moved = allDragged && allDragged.length > 0 ? allDragged : [draggedNode]
-      const nextPositions = { ...project.canvas.positions }
       for (const n of moved) {
-        if (n.type === 'research' || n.type === 'paper') {
-          nextPositions[n.id] = {
-            x: Math.round(n.position.x),
-            y: Math.round(n.position.y)
-          }
-        }
+        if (n.type === 'research' || n.type === 'paper') positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) }
       }
-      onSaveCanvas({ ...project.canvas, positions: nextPositions }, true)
+      if (Object.keys(positions).length > 0) onUpdateCanvas({ positions }, '移动卡片')
     },
-    [project.canvas, onSaveCanvas]
+    [sections, onUpdateCanvas]
   )
 
   const handleConnect = useCallback(
@@ -1007,8 +973,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       if (!conn.source || !conn.target || conn.source === conn.target) return
       if (conn.source.startsWith('sec-') || conn.target.startsWith('sec-')) return
       if (conn.source.startsWith('paper:')) {
-        const paperId = conn.source.slice('paper:'.length)
-        if (!conn.target.startsWith('paper:')) onLinkPaperToNode(paperId, conn.target)
+        if (!conn.target.startsWith('paper:')) onLinkPaperToNode(conn.source.slice('paper:'.length), conn.target)
       } else if (!conn.target.startsWith('paper:')) {
         onLinkNodes(conn.source, conn.target)
       }
@@ -1016,7 +981,6 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     [onLinkNodes, onLinkPaperToNode]
   )
 
-  // Drop wire on empty canvas -> spawn a new connected child node right where you release!
   const handleConnectEnd = useCallback(
     (event: MouseEvent | TouchEvent) => {
       const sourceId = connectingSourceRef.current
@@ -1027,10 +991,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       const clientX = 'changedTouches' in event ? event.changedTouches[0].clientX : event.clientX
       const clientY = 'changedTouches' in event ? event.changedTouches[0].clientY : event.clientY
       const flowPos = reactFlow.screenToFlowPosition({ x: clientX, y: clientY })
-      onCreateNodeAt(
-        { x: Math.round(flowPos.x - 20), y: Math.round(flowPos.y - 44) },
-        sourceId
-      )
+      onCreateNodeAt({ x: Math.round(flowPos.x - 20), y: Math.round(flowPos.y - 44) }, sourceId)
     },
     [reactFlow, onCreateNodeAt]
   )
@@ -1042,13 +1003,10 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       const sectionIds: string[] = []
       for (const n of deleted) {
         if (n.type === 'research') researchIds.push(n.id)
-        else if (n.type === 'paper' && n.id.startsWith('paper:')) {
-          paperIds.push(n.id.slice('paper:'.length))
-        } else if (n.type === 'section') sectionIds.push(n.id)
+        else if (n.type === 'paper' && n.id.startsWith('paper:')) paperIds.push(n.id.slice('paper:'.length))
+        else if (n.type === 'section') sectionIds.push(n.id)
       }
-      if (researchIds.length || paperIds.length || sectionIds.length) {
-        onDeleteCanvasItems({ researchIds, paperIds, sectionIds })
-      }
+      if (researchIds.length || paperIds.length || sectionIds.length) onDeleteCanvasItems({ researchIds, paperIds, sectionIds })
     },
     [onDeleteCanvasItems]
   )
@@ -1057,84 +1015,71 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     (deleted: Edge[]) => {
       for (const e of deleted) {
         if (e.id.startsWith('branch:')) onUnlinkNodes(e.source, e.target)
-        else if (e.id.startsWith('cite:') && e.source.startsWith('paper:')) {
-          onUnlinkPaperFromNode(e.source.slice('paper:'.length), e.target)
-        }
+        else if (e.id.startsWith('cite:') && e.source.startsWith('paper:')) onUnlinkPaperFromNode(e.source.slice('paper:'.length), e.target)
       }
     },
     [onUnlinkNodes, onUnlinkPaperFromNode]
   )
 
-  const handleAutoLayout = (nextDir: 'LR' | 'TB') => {
-    const positions = computeAutoLayout(project.nodes, project.canvas.pinnedPapers, nextDir)
-    onSaveCanvas({ ...project.canvas, direction: nextDir, positions }, true)
-    setTimeout(() => reactFlow.fitView({ padding: 0.22, duration: 240 }), 40)
+  const handleAutoLayout = (nextDir: 'LR' | 'TB'): void => {
+    const positions = computeAutoLayout(project.nodes, project.canvas.pinnedPapers, nextDir, heightOf)
+    onUpdateCanvas({ direction: nextDir, positions }, '自动排版')
+    setTimeout(() => void reactFlow.fitView({ padding: 0.22, duration: 240 }), 60)
   }
 
   const selectedResearchNode = project.nodes.find((n) => n.id === selectedNodeId) || null
 
-  // Jump to a searched node (auto-expanding collapsed ancestors if needed)
   const focusCanvasNodeById = useCallback(
     (targetId: string) => {
       if (hiddenNodeIds.has(targetId)) {
         const { ancestorIds: anc } = computeAncestorPath(project.nodes, targetId)
-        const nextCollapsed = (project.canvas.collapsedNodes || []).filter((id) => !anc.has(id))
-        onSaveCanvas({ ...project.canvas, collapsedNodes: nextCollapsed }, false)
+        const toExpand = (project.canvas.collapsedNodes || []).filter((id) => anc.has(id))
+        if (toExpand.length > 0) onUpdateCanvas({ expand: toExpand }, '展开子树', false)
       }
       onSelectNode(targetId)
       setShowCanvasSearch(false)
       setCanvasSearchQuery('')
-      setTimeout(() => {
-        reactFlow.fitView({ nodes: [{ id: targetId }], padding: 0.9, duration: 260, maxZoom: 1.15 })
-      }, 40)
+      setTimeout(() => void reactFlow.fitView({ nodes: [{ id: targetId }], padding: 0.9, duration: 260, maxZoom: 1.15 }), 80)
     },
-    [hiddenNodeIds, project.nodes, project.canvas, onSaveCanvas, onSelectNode, reactFlow]
+    [hiddenNodeIds, project.nodes, project.canvas.collapsedNodes, onUpdateCanvas, onSelectNode, reactFlow]
   )
+
+  // Global search (⌘P) asked us to show a node
+  useEffect(() => {
+    if (focusRequest) focusCanvasNodeById(focusRequest.nodeId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest?.nonce])
 
   const canvasSearchMatches = useMemo(() => {
     const q = canvasSearchQuery.trim().toLowerCase()
     if (!q) return project.nodes.slice(0, 8)
-    return project.nodes
-      .filter((n) => `${n.title} ${n.body}`.toLowerCase().includes(q))
-      .slice(0, 10)
+    return project.nodes.filter((n) => `${n.title} ${n.body} ${n.failureReason ?? ''}`.toLowerCase().includes(q)).slice(0, 10)
   }, [project.nodes, canvasSearchQuery])
 
-  // Debounced viewport persistence (does not push Undo history)
+  // Only the viewport field is written — a stale copy of the canvas can never be saved back
   const handleMoveEnd = useCallback(
     (_event: unknown, vp: { x: number; y: number; zoom: number }) => {
       if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current)
-      viewportSaveTimerRef.current = setTimeout(() => {
-        onSaveCanvas(
-          {
-            ...project.canvas,
-            viewport: {
-              x: Math.round(vp.x),
-              y: Math.round(vp.y),
-              zoom: Number(vp.zoom.toFixed(3))
-            }
-          },
-          false
-        )
-      }, 350)
+      viewportSaveTimerRef.current = setTimeout(() => onSetViewport({ x: vp.x, y: vp.y, zoom: vp.zoom }), 400)
     },
-    [project.canvas, onSaveCanvas]
+    [onSetViewport]
+  )
+
+  useEffect(
+    () => () => {
+      if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current)
+    },
+    []
   )
 
   useEffect(() => {
-    return () => {
-      if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current)
-    }
-  }, [])
-
-  // MindNode / Heptabase keyboard flow: Tab (child), Enter (sibling), Space (editor), ⌘G (group), ⌘F/⌘K (search)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (disableDeleteKey || inlineEditNodeId) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (disableShortcuts || inlineEditNodeId || preview) return
       const target = e.target as HTMLElement | null
-      const inInput =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-
-      if (e.metaKey && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')) {
+      const inInput = Boolean(
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      )
+      if (e.metaKey && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k') && (!inInput || target?.closest('.canvas-wrapper'))) {
         e.preventDefault()
         setShowCanvasSearch((v) => !v)
         return
@@ -1144,8 +1089,9 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         setShowCanvasSearch(false)
         return
       }
-      if (inInput) return
-
+      // Tab / Enter / Space only act on the canvas — not while a sidebar button or field has focus
+      const inCanvasScope = !target || target === document.body || Boolean(target.closest('.canvas-wrapper'))
+      if (inInput || !inCanvasScope) return
       if (e.metaKey && e.key.toLowerCase() === 'g') {
         e.preventDefault()
         handleAddOrWrapSection()
@@ -1164,35 +1110,20 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [
-    disableDeleteKey,
-    inlineEditNodeId,
-    showCanvasSearch,
-    selectedResearchNode,
-    contextMenu,
-    handleAddOrWrapSection,
-    onForkNode,
-    onAddSiblingNode,
-    onEditNode
-  ])
+  }, [disableShortcuts, inlineEditNodeId, preview, showCanvasSearch, selectedResearchNode, contextMenu, handleAddOrWrapSection, onForkNode, onAddSiblingNode, onEditNode])
 
   const filteredPapers = useMemo(() => {
     const q = paperQuery.trim().toLowerCase()
     return papers
-      .filter((p) => {
-        if (!q) return true
-        return `${p.title} ${p.titleZh || ''} ${p.venue || ''}`.toLowerCase().includes(q)
-      })
+      .filter((p) => !q || `${p.title} ${p.titleZh || ''} ${p.venue || ''} ${p.authors.join(' ')} ${p.tags.join(' ')}`.toLowerCase().includes(q))
       .slice(0, 14)
   }, [papers, paperQuery])
 
-  const contextNode = contextMenu?.nodeId
-    ? project.nodes.find((n) => n.id === contextMenu.nodeId) || null
-    : null
+  const contextNode = contextMenu?.nodeId ? project.nodes.find((n) => n.id === contextMenu.nodeId) || null : null
 
   return (
     <div
-      className="canvas-wrapper"
+      className={`canvas-wrapper ${dropActive ? 'is-drop-target' : ''}`}
       ref={wrapperRef}
       onDoubleClick={(e) => {
         const el = e.target as HTMLElement | null
@@ -1205,11 +1136,24 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         if (!el?.classList.contains('react-flow__pane')) return
         e.preventDefault()
         const flowPos = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
-        setContextMenu({
-          x: e.clientX,
-          y: e.clientY,
-          flowPos: { x: Math.round(flowPos.x - 100), y: Math.round(flowPos.y - 36) }
-        })
+        setContextMenu({ x: e.clientX, y: e.clientY, flowPos: { x: Math.round(flowPos.x - 100), y: Math.round(flowPos.y - 36) } })
+      }}
+      onDragOver={(e) => {
+        if (!hasFiles(e)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'copy'
+        if (!dropActive) setDropActive(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setDropActive(false)
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e)) return
+        e.preventDefault()
+        setDropActive(false)
+        const pos = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+        const card = (e.target as HTMLElement | null)?.closest?.('.react-flow__node-research')
+        onDropFiles(Array.from(e.dataTransfer.files), { x: Math.round(pos.x - 120), y: Math.round(pos.y - 40) }, card?.getAttribute('data-id') ?? undefined)
       }}
     >
       <ReactFlow
@@ -1227,10 +1171,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         }}
         onConnectEnd={handleConnectEnd}
         onEdgesDelete={handleEdgesDelete}
-        onSelectionChange={({ nodes }) => {
-          const cards = nodes.filter((n) => n.type === 'research' || n.type === 'paper')
-          setSelectedCount(cards.length)
-        }}
+        onSelectionChange={({ nodes }) => setSelectedCount(nodes.filter((n) => n.type === 'research' || n.type === 'paper').length)}
         onNodeClick={(_e, n) => {
           setContextMenu(null)
           if (n.type === 'research') onSelectNode(n.id)
@@ -1239,13 +1180,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           if (n.type !== 'research') return
           e.preventDefault()
           onSelectNode(n.id)
-          const flowPos = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY })
-          setContextMenu({
-            x: e.clientX,
-            y: e.clientY,
-            flowPos,
-            nodeId: n.id
-          })
+          setContextMenu({ x: e.clientX, y: e.clientY, flowPos: reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY }), nodeId: n.id })
         }}
         onPaneClick={() => {
           onSelectNode(null)
@@ -1256,10 +1191,11 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         onMoveEnd={handleMoveEnd}
         panOnScroll
         zoomOnPinch
+        zoomOnDoubleClick={false}
         selectionOnDrag
         selectionMode={SelectionMode.Partial}
         panOnDrag={[1, 2]}
-        deleteKeyCode={disableDeleteKey || inlineEditNodeId || showCanvasSearch ? null : ['Backspace', 'Delete']}
+        deleteKeyCode={disableShortcuts || inlineEditNodeId || showCanvasSearch || preview ? null : ['Backspace', 'Delete']}
         minZoom={0.22}
         maxZoom={2}
         defaultViewport={project.canvas.viewport}
@@ -1267,21 +1203,20 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         fitViewOptions={{ padding: 0.22 }}
         proOptions={{ hideAttribution: true }}
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={28}
-          size={1}
-          color="hsl(var(--faint-foreground) / 0.18)"
-        />
+        <Background variant={BackgroundVariant.Dots} gap={28} size={1} color="hsl(var(--faint-foreground) / 0.18)" />
       </ReactFlow>
 
-      {/* macOS Context Menu */}
+      {preview && <MediaLightbox items={preview.items} index={preview.index} onClose={() => setPreview(null)} />}
+
+      {dropActive && (
+        <div className="canvas-drop-overlay">
+          <Download size={18} />
+          <span>松开以导入：拖到卡片上 → 附加到该卡片；拖到空白处 → 图片 / 视频新建节点，PDF 建论文卡片</span>
+        </div>
+      )}
+
       {contextMenu && (
-        <div
-          className="ctx-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <div className="ctx-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onClick={(e) => e.stopPropagation()}>
           {contextNode ? (
             <>
               <button
@@ -1342,24 +1277,19 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                 </button>
               )}
               <div className="ctx-sep" />
-              <div className="ctx-lights-row">
-                {(
-                  [
-                    ['green', 'promising', '绿灯'],
-                    ['blue', 'active', '蓝灯'],
-                    ['red', 'abandoned', '红灯']
-                  ] as ['green' | 'blue' | 'red', NodeStatus, string][]
-                ).map(([color, st, label]) => (
+              <div className="ctx-status-list">
+                {NODE_STATUSES.map((s) => (
                   <button
-                    key={color}
-                    className={`ctx-light-btn ${nodeToLight(contextNode.status) === color ? 'active' : ''}`}
+                    key={s.value}
+                    className={`ctx-status-btn ${contextNode.status === s.value ? 'active' : ''}`}
                     onClick={() => {
                       setContextMenu(null)
-                      onUpdateNodeQuick({ ...contextNode, status: st })
+                      if (contextNode.status !== s.value) onPatchNode(contextNode.id, { set: { status: s.value } }, '修改状态')
                     }}
-                    title={label}
+                    title={s.label}
                   >
-                    <span className={`signal-dot light-${color} active`} />
+                    <span className={`status-dot light-${s.light}`} />
+                    <span>{s.label}</span>
                   </button>
                 ))}
               </div>
@@ -1368,11 +1298,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                 className="ctx-item danger-text"
                 onClick={() => {
                   setContextMenu(null)
-                  onDeleteCanvasItems({
-                    researchIds: [contextNode.id],
-                    paperIds: [],
-                    sectionIds: []
-                  })
+                  onDeleteCanvasItems({ researchIds: [contextNode.id], paperIds: [], sectionIds: [] })
                 }}
               >
                 <Trash2 size={12} /> <span>删除节点</span> <kbd>⌫</kbd>
@@ -1412,7 +1338,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                 className="ctx-item"
                 onClick={() => {
                   setContextMenu(null)
-                  reactFlow.fitView({ padding: 0.22, duration: 240 })
+                  void reactFlow.fitView({ padding: 0.22, duration: 240 })
                 }}
               >
                 <Maximize2 size={12} /> <span>适配全图</span>
@@ -1422,7 +1348,6 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         </div>
       )}
 
-      {/* Quick Paper Popover */}
       {showPaperPicker && (
         <div className="canvas-paper-popover">
           <div className="minimal-search" style={{ width: '100%' }}>
@@ -1450,11 +1375,11 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                 <span className="truncate">{p.titleZh || p.title}</span>
               </button>
             ))}
+            {filteredPapers.length === 0 && <div className="empty-state compact">没有匹配的论文（也可以把 PDF 直接拖到画布上）</div>}
           </div>
         </div>
       )}
 
-      {/* In-Canvas Quick Node Search (⌘F / ⌘K) */}
       {showCanvasSearch && (
         <div className="canvas-search-bar" onClick={(e) => e.stopPropagation()}>
           <div className="canvas-search-input-row">
@@ -1481,12 +1406,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           {canvasSearchMatches.length > 0 && (
             <div className="canvas-search-results">
               {canvasSearchMatches.map((m) => (
-                <button
-                  key={m.id}
-                  className="canvas-search-item"
-                  onClick={() => focusCanvasNodeById(m.id)}
-                >
-                  <span className={`signal-dot light-${nodeToLight(m.status)} active`} />
+                <button key={m.id} className="canvas-search-item" onClick={() => focusCanvasNodeById(m.id)}>
+                  <span className={`signal-dot light-${nodeStatusOption(m.status).light} active`} />
                   <span className="truncate">{m.title}</span>
                 </button>
               ))}
@@ -1495,38 +1416,20 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         </div>
       )}
 
-      {/* Quiet Zoom Indicator (bottom-left) */}
       <div className="canvas-zoom-pill">
-        <button
-          className="zoom-step-btn"
-          onClick={() => reactFlow.zoomOut({ duration: 150 })}
-          title="缩小"
-        >
+        <button className="zoom-step-btn" onClick={() => void reactFlow.zoomOut({ duration: 150 })} title="缩小">
           <Minus size={12} />
         </button>
-        <button
-          className="zoom-value-btn"
-          onClick={() => reactFlow.fitView({ padding: 0.22, duration: 220 })}
-          title="点击适配全图"
-        >
+        <button className="zoom-value-btn" onClick={() => void reactFlow.fitView({ padding: 0.22, duration: 220 })} title="点击适配全图">
           {Math.round(viewport.zoom * 100)}%
         </button>
-        <button
-          className="zoom-step-btn"
-          onClick={() => reactFlow.zoomIn({ duration: 150 })}
-          title="放大"
-        >
+        <button className="zoom-step-btn" onClick={() => void reactFlow.zoomIn({ duration: 150 })} title="放大">
           <Plus size={12} />
         </button>
       </div>
 
-      {/* Minimal Icon Floating Bottom Dock */}
       <div className="canvas-dock">
-        <button
-          className="dock-icon-btn"
-          onClick={() => onCreateNodeAt(getViewportCenter())}
-          title="新建节点（或双击空白处）"
-        >
+        <button className="dock-icon-btn" onClick={() => onCreateNodeAt(getViewportCenter())} title="新建节点（或双击空白处）">
           <Plus size={15} />
         </button>
         <button
@@ -1537,11 +1440,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         >
           <GitFork size={14} />
         </button>
-        <button
-          className="dock-icon-btn"
-          onClick={() => setShowPaperPicker((v) => !v)}
-          title="从 Shiori 添加论文卡片"
-        >
+        <button className="dock-icon-btn" onClick={() => setShowPaperPicker((v) => !v)} title="添加论文卡片（也可把 PDF 拖到画布）">
           <BookOpen size={14} />
         </button>
         <button
@@ -1551,14 +1450,9 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         >
           <Group size={14} />
         </button>
-        <button
-          className="dock-icon-btn"
-          onClick={() => handleAutoLayout(direction === 'LR' ? 'TB' : 'LR')}
-          title="自动排版并切换方向"
-        >
+        <button className="dock-icon-btn" onClick={() => handleAutoLayout(direction === 'LR' ? 'TB' : 'LR')} title="自动排版并切换方向">
           <LayoutGrid size={14} />
         </button>
-
         {(canUndo || canRedo) && (
           <>
             <div className="bar-divider" />
@@ -1570,15 +1464,10 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
             </button>
           </>
         )}
-
         {selectedResearchNode && (
           <>
             <div className="bar-divider" />
-            <button
-              className="dock-btn primary"
-              onClick={() => onCopyBranchContext(selectedResearchNode.id)}
-              title="复制上游路径给 AI (⇧⌘C)"
-            >
+            <button className="dock-btn primary" onClick={() => onCopyBranchContext(selectedResearchNode.id)} title="复制上游路径给 AI (⇧⌘C)">
               <Copy size={13} /> 复制给 AI
             </button>
           </>

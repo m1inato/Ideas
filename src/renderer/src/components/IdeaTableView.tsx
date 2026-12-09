@@ -1,83 +1,47 @@
 import React, { useMemo, useState } from 'react'
-import {
-  ArrowRight,
-  BookOpen,
-  Download,
-  ExternalLink,
-  FolderGit2,
-  GitFork,
-  Network,
-  Plus,
-  Search,
-  Trash2,
-  X
-} from 'lucide-react'
-import type {
-  PaperIdeaFields,
-  PaperRecord,
-  ProjectKind,
-  ProjectRecord,
-  ProjectStatus
-} from '../../../shared/types'
-import { PaperDetailDrawer } from './PaperDetailDrawer'
+import { ArrowRight, BookOpen, Download, ExternalLink, FolderGit2, GitFork, Network, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { PROJECT_STATUSES } from '../../../shared/status'
+import type { MetricEntry, PaperPatch, PaperRecord, ProjectKind, ProjectRecord, ProjectStatus } from '../../../shared/types'
+import { errMsg } from '../lib/files'
+import { MetricChips } from './MetricChips'
+import { StatusMenu } from './StatusMenu'
 
 interface IdeaTableViewProps {
   projects: ProjectRecord[]
   papers: PaperRecord[]
   activeProjectId: string | null
   onOpenProjectCanvas: (projectId: string) => void
-  onCreateProject: (input: {
-    title: string
-    kind?: ProjectKind
-    coreIdea?: string
-    status?: ProjectStatus
-    papers?: string[]
-    gitRepoPath?: string
-  }) => Promise<ProjectRecord>
-  onUpdateProject: (
-    projectId: string,
-    patch: {
-      title?: string
-      coreIdea?: string
-      status?: ProjectStatus
-      papers?: string[]
-      gitRepoPath?: string
-    }
-  ) => Promise<void>
+  onCreateProject: (input: { title: string; kind?: ProjectKind; coreIdea?: string; status?: ProjectStatus; papers?: string[] }) => Promise<ProjectRecord | null>
+  onUpdateProject: (projectId: string, patch: { title?: string; coreIdea?: string; status?: ProjectStatus }) => Promise<void>
   onDeleteProject: (project: ProjectRecord) => Promise<void>
-  onSavePaperIdea: (
-    paper: PaperRecord,
-    patch: { tags: string[]; idea: PaperIdeaFields; notesBody: string }
-  ) => Promise<void>
-  onAddArxivPaper: (arxivInput: string) => Promise<PaperRecord | null>
+  onPatchPaper: (paperId: string, patch: PaperPatch) => Promise<void>
+  onOpenPaper: (paperId: string) => void
+  onTurnPaperIntoProject: (paper: PaperRecord) => Promise<void>
+  onImportArxiv: (raw: string) => Promise<boolean>
   onToast: (msg: string) => void
 }
 
-type LightColor = 'blue' | 'green' | 'red'
-
-function projectStatusToLight(status: ProjectStatus): LightColor {
-  if (status === 'done' || status === 'writing') return 'green'
-  if (status === 'paused') return 'red'
-  return 'blue'
+/** Metrics of the most relevant node: adopted / promising first, then the most recently updated. */
+function headlineMetrics(project: ProjectRecord): MetricEntry[] {
+  const rank = (s: string): number => (s === 'merged' ? 0 : s === 'promising' ? 1 : s === 'active' ? 2 : 3)
+  const best = project.nodes
+    .filter((n) => n.metrics.length > 0)
+    .sort((a, b) => rank(a.status) - rank(b.status) || b.updatedAt.localeCompare(a.updatedAt))[0]
+  return best ? best.metrics : []
 }
 
-const LIGHT_TO_PROJECT_STATUS: Record<LightColor, ProjectStatus> = {
-  blue: 'exploring',
-  green: 'done',
-  red: 'paused'
+function nodeStats(project: ProjectRecord): string {
+  const promising = project.nodes.filter((n) => n.status === 'promising' || n.status === 'merged').length
+  const dropped = project.nodes.filter((n) => n.status === 'abandoned').length
+  return [`${project.nodes.length} 节点`, promising ? `${promising} 有希望` : '', dropped ? `${dropped} 已放弃` : '']
+    .filter(Boolean)
+    .join(' · ')
 }
 
-function nextProjectLight(status: ProjectStatus): ProjectStatus {
-  const cur = projectStatusToLight(status)
-  if (cur === 'blue') return LIGHT_TO_PROJECT_STATUS.green
-  if (cur === 'green') return LIGHT_TO_PROJECT_STATUS.red
-  return LIGHT_TO_PROJECT_STATUS.blue
-}
-
-const LIGHT_LABELS: Record<LightColor, string> = {
-  blue: '蓝灯（点击切换）',
-  green: '绿灯（点击切换）',
-  red: '红灯（点击切换）'
+function linkedPaperCount(project: ProjectRecord): number {
+  const ids = new Set<string>([...project.papers, ...project.canvas.pinnedPapers])
+  for (const n of project.nodes) for (const p of n.papers) ids.add(p)
+  return ids.size
 }
 
 export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
@@ -88,72 +52,45 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   onCreateProject,
   onUpdateProject,
   onDeleteProject,
-  onSavePaperIdea,
-  onAddArxivPaper,
+  onPatchPaper,
+  onOpenPaper,
+  onTurnPaperIntoProject,
+  onImportArxiv,
   onToast
 }) => {
   const [tab, setTab] = useState<'research' | 'mindmap' | 'papers'>('research')
   const [query, setQuery] = useState('')
-
-  // Inline creation
   const [adding, setAdding] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [newIdea, setNewIdea] = useState('')
-
-  // Inline cell edit for Projects / Mindmaps
-  const [editProj, setEditProj] = useState<{
-    id: string
-    field: 'title' | 'coreIdea'
-    value: string
-  } | null>(null)
-
-  // Inline cell edit for Papers
-  const [editPaper, setEditPaper] = useState<{
-    id: string
-    field: 'keyMechanism' | 'limitations'
-    value: string
-  } | null>(null)
-
-  // arXiv import & Paper slide-over
+  const [editProj, setEditProj] = useState<{ id: string; field: 'title' | 'coreIdea'; value: string } | null>(null)
+  const [editPaper, setEditPaper] = useState<{ id: string; field: 'keyMechanism' | 'limitations'; value: string } | null>(null)
   const [showArxiv, setShowArxiv] = useState(false)
   const [arxivInput, setArxivInput] = useState('')
   const [importing, setImporting] = useState(false)
-  const [openPaperId, setOpenPaperId] = useState<string | null>(null)
 
-  const researchProjects = useMemo(
-    () => projects.filter((p) => p.kind !== 'mindmap'),
-    [projects]
-  )
-  const mindmapProjects = useMemo(
-    () => projects.filter((p) => p.kind === 'mindmap'),
-    [projects]
-  )
+  const researchProjects = useMemo(() => projects.filter((p) => p.kind !== 'mindmap'), [projects])
+  const mindmapProjects = useMemo(() => projects.filter((p) => p.kind === 'mindmap'), [projects])
 
   const currentList = useMemo(() => {
     const base = tab === 'mindmap' ? mindmapProjects : researchProjects
     const q = query.trim().toLowerCase()
     if (!q) return base
-    return base.filter((p) =>
-      `${p.title} ${p.coreIdea} ${p.description}`.toLowerCase().includes(q)
-    )
+    return base.filter((p) => `${p.title} ${p.coreIdea} ${p.description} ${p.tags.join(' ')}`.toLowerCase().includes(q))
   }, [tab, researchProjects, mindmapProjects, query])
 
   const filteredPapers = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return papers
     return papers.filter((p) =>
-      `${p.title} ${p.titleZh || ''} ${p.venue || ''} ${p.idea.keyMechanism} ${p.idea.limitations}`
+      [p.title, p.titleZh, p.venue, p.year, p.arxiv, p.authors.join(' '), p.tags.join(' '), p.idea.keyMechanism, p.idea.limitations, p.idea.coreProblem]
+        .join(' ')
         .toLowerCase()
         .includes(q)
     )
   }, [papers, query])
 
-  const openPaper = useMemo(
-    () => papers.find((p) => p.id === openPaperId) || null,
-    [papers, openPaperId]
-  )
-
-  const commitProjEdit = async () => {
+  const commitProjEdit = async (): Promise<void> => {
     if (!editProj) return
     const target = editProj
     setEditProj(null)
@@ -165,7 +102,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
     await onUpdateProject(proj.id, { [target.field]: val })
   }
 
-  const commitPaperEdit = async () => {
+  const commitPaperEdit = async (): Promise<void> => {
     if (!editPaper) return
     const target = editPaper
     setEditPaper(null)
@@ -173,14 +110,10 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
     if (!paper) return
     const val = target.value.trim()
     if (paper.idea[target.field] === val) return
-    await onSavePaperIdea(paper, {
-      tags: paper.tags,
-      idea: { ...paper.idea, [target.field]: val },
-      notesBody: paper.notesBody
-    })
+    await onPatchPaper(paper.id, { idea: { [target.field]: val } })
   }
 
-  const handleQuickAdd = async (e: React.FormEvent, openNow = false) => {
+  const handleQuickAdd = async (e: React.FormEvent, openNow = false): Promise<void> => {
     e.preventDefault()
     if (!newTitle.trim()) return
     const kind: ProjectKind = tab === 'mindmap' ? 'mindmap' : 'research'
@@ -190,86 +123,55 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
       coreIdea: newIdea.trim(),
       status: kind === 'mindmap' ? 'exploring' : 'idea'
     })
+    if (!created) return
     setNewTitle('')
     setNewIdea('')
     setAdding(false)
     if (openNow) onOpenProjectCanvas(created.id)
   }
 
-  const handleImportArxiv = async (e: React.FormEvent) => {
+  const handleImportArxiv = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
     if (!arxivInput.trim() || importing) return
     setImporting(true)
     try {
-      const added = await onAddArxivPaper(arxivInput.trim())
-      if (added) {
+      if (await onImportArxiv(arxivInput.trim())) {
         setArxivInput('')
         setShowArxiv(false)
-        onToast(`已导入：${added.title.slice(0, 28)}`)
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'arXiv 导入失败')
+      onToast(errMsg(err, 'arXiv 导入失败'))
     } finally {
       setImporting(false)
     }
   }
 
-  const handleTurnPaperIntoIdea = async (paper: PaperRecord) => {
-    const created = await onCreateProject({
-      title: paper.titleZh || paper.title.slice(0, 36),
-      kind: 'research',
-      coreIdea: paper.idea.limitations || paper.idea.keyMechanism || '',
-      status: 'idea',
-      papers: [paper.id]
-    })
-    onOpenProjectCanvas(created.id)
+  const switchTab = (t: typeof tab): void => {
+    setTab(t)
+    setAdding(false)
+    setShowArxiv(false)
   }
 
   return (
     <div className="minimal-page">
       <div className="minimal-container">
-        {/* Editorial Masthead — Ideas serif brand anchors the page calmly */}
         <div className="overview-masthead">
           <h1 className="editorial-masthead">Ideas</h1>
         </div>
 
-        {/* Single Clean Navigation Bar */}
         <div className="overview-nav-bar">
           <div className="overview-tabs" role="tablist">
-            <button
-              className={`overview-tab ${tab === 'research' ? 'active' : ''}`}
-              onClick={() => {
-                setTab('research')
-                setAdding(false)
-                setShowArxiv(false)
-              }}
-            >
+            <button className={`overview-tab ${tab === 'research' ? 'active' : ''}`} onClick={() => switchTab('research')}>
               <GitFork size={14} />
               <span>研究课题</span>
               <span className="overview-badge">{researchProjects.length}</span>
             </button>
-
-            <button
-              className={`overview-tab ${tab === 'mindmap' ? 'active' : ''}`}
-              onClick={() => {
-                setTab('mindmap')
-                setAdding(false)
-                setShowArxiv(false)
-              }}
-            >
+            <button className={`overview-tab ${tab === 'mindmap' ? 'active' : ''}`} onClick={() => switchTab('mindmap')}>
               <Network size={14} />
               <span>学习导图</span>
               <span className="overview-badge">{mindmapProjects.length}</span>
             </button>
-
-            <button
-              className={`overview-tab ${tab === 'papers' ? 'active' : ''}`}
-              onClick={() => {
-                setTab('papers')
-                setAdding(false)
-                setShowArxiv(false)
-              }}
-            >
+            <button className={`overview-tab ${tab === 'papers' ? 'active' : ''}`} onClick={() => switchTab('papers')}>
               <BookOpen size={14} />
               <span>已读论文</span>
               <span className="overview-badge">{papers.length}</span>
@@ -277,11 +179,11 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
           </div>
 
           <div className="minimal-actions">
-            <div className="minimal-search">
+            <div className="minimal-search" title="全局搜索节点正文：⌘P">
               <Search size={14} />
               <input
                 type="text"
-                placeholder="搜索..."
+                placeholder={tab === 'papers' ? '过滤标题 / 作者 / 标签...' : '过滤课题...'}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -291,7 +193,6 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                 </button>
               )}
             </div>
-
             {tab === 'papers' ? (
               <button className="btn btn-secondary btn-sm" onClick={() => setShowArxiv((v) => !v)}>
                 <Plus size={14} /> 导入 arXiv
@@ -304,17 +205,12 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
           </div>
         </div>
 
-        {/* Inline Add Strip */}
         {tab !== 'papers' && adding && (
-          <form className="minimal-add-row" onSubmit={(e) => handleQuickAdd(e, false)}>
+          <form className="minimal-add-row" onSubmit={(e) => void handleQuickAdd(e, false)}>
             <input
               type="text"
               autoFocus
-              placeholder={
-                tab === 'mindmap'
-                  ? '学习导图主题（如：RLHF / GRPO 推导脉络、VLA 架构综述）...'
-                  : '课题或 Idea 名称...'
-              }
+              placeholder={tab === 'mindmap' ? '学习导图主题（如：RLHF / GRPO 推导脉络、VLA 架构综述）...' : '课题或 Idea 名称...'}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               style={{ flex: 1 }}
@@ -329,12 +225,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
             <button className="btn btn-secondary btn-xs" type="submit" disabled={!newTitle.trim()}>
               添加
             </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={!newTitle.trim()}
-              onClick={(e) => handleQuickAdd(e, true)}
-            >
+            <button type="button" className="btn btn-primary btn-xs" disabled={!newTitle.trim()} onClick={(e) => void handleQuickAdd(e, true)}>
               创建并打开
             </button>
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => setAdding(false)}>
@@ -344,76 +235,68 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
         )}
 
         {tab === 'papers' && showArxiv && (
-          <form className="minimal-add-row" onSubmit={handleImportArxiv}>
+          <form className="minimal-add-row" onSubmit={(e) => void handleImportArxiv(e)}>
             <Download size={13} className="muted-icon" />
             <input
               type="text"
               autoFocus
-              placeholder="输入 arXiv 编号或链接，例如 2405.12345"
+              placeholder="arXiv 编号或链接，例如 2405.12345、hep-th/9901001；PDF 也可以直接拖到画布上"
               value={arxivInput}
               onChange={(e) => setArxivInput(e.target.value)}
               style={{ flex: 1 }}
             />
-            <button
-              className="btn btn-primary btn-xs"
-              type="submit"
-              disabled={importing || !arxivInput.trim()}
-            >
+            <button className="btn btn-primary btn-xs" type="submit" disabled={importing || !arxivInput.trim()}>
               {importing ? '拉取中...' : '导入'}
             </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={() => setShowArxiv(false)}
-            >
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setShowArxiv(false)}>
               取消
             </button>
           </form>
         )}
 
-        {/* Smooth Tab Content Area */}
         <div key={tab} className="overview-tab-panel">
           {tab !== 'papers' ? (
             currentList.length === 0 ? (
               <div className="minimal-empty-card">
                 {tab === 'mindmap' ? <Network size={22} /> : <GitFork size={22} />}
                 <div className="minimal-empty-title">
-                  {tab === 'mindmap' ? '还没有学习导图' : '还没有研究课题'}
+                  {query ? '没有匹配的课题' : tab === 'mindmap' ? '还没有学习导图' : '还没有研究课题'}
                 </div>
-                <div className="muted-text">
-                  {tab === 'mindmap'
-                    ? '用来梳理课程知识、论文脉络或算法推导——进入画布后按 Tab 向外发散分支，Enter 新增同级节点'
-                    : '记录你的研究 Idea，点击任意一行进入对应画布继续推演'}
-                </div>
-                <button
-                  className="btn btn-primary btn-xs"
-                  style={{ marginTop: 6 }}
-                  onClick={() => setAdding(true)}
-                >
-                  <Plus size={12} /> {tab === 'mindmap' ? '新建第一张学习导图' : '新建第一个研究课题'}
-                </button>
+                {!query && (
+                  <>
+                    <div className="muted-text">
+                      {tab === 'mindmap'
+                        ? '用来梳理课程知识、论文脉络或算法推导——进入画布后按 Tab 向外发散分支，Enter 新增同级节点'
+                        : '记录你的研究 Idea，点击任意一行进入对应画布继续推演'}
+                    </div>
+                    <button className="btn btn-primary btn-xs" style={{ marginTop: 6 }} onClick={() => setAdding(true)}>
+                      <Plus size={12} /> {tab === 'mindmap' ? '新建第一张学习导图' : '新建第一个研究课题'}
+                    </button>
+                  </>
+                )}
               </div>
             ) : (
               <div className="minimal-table-wrap">
                 <table className="minimal-table">
                   <thead>
                     <tr>
-                      <th style={{ width: '32%' }}>{tab === 'mindmap' ? '学习导图' : '课题 / Idea'}</th>
-                      <th style={{ width: '53%' }}>{tab === 'mindmap' ? '知识范围 / 核心脉络' : '核心思路'}</th>
-                      <th style={{ width: '15%', textAlign: 'right' }}>节点</th>
+                      <th style={{ width: '27%' }}>{tab === 'mindmap' ? '学习导图' : '课题 / Idea'}</th>
+                      <th style={{ width: '12%' }}>状态</th>
+                      <th style={{ width: '37%' }}>{tab === 'mindmap' ? '知识范围 / 核心脉络' : '核心思路'}</th>
+                      <th style={{ width: '24%', textAlign: 'right' }}>进展</th>
                     </tr>
                   </thead>
                   <tbody>
                     {currentList.map((proj) => {
                       const isEditingTitle = editProj?.id === proj.id && editProj.field === 'title'
                       const isEditingIdea = editProj?.id === proj.id && editProj.field === 'coreIdea'
-                      const activeLight = projectStatusToLight(proj.status)
-
+                      const metrics = headlineMetrics(proj)
+                      const paperCount = linkedPaperCount(proj)
                       return (
                         <tr
                           key={proj.id}
                           className={`m-row ${activeProjectId === proj.id ? 'is-current' : ''}`}
-                          onClick={() => onOpenProjectCanvas(proj.id)}
+                          onClick={() => !isEditingTitle && onOpenProjectCanvas(proj.id)}
                         >
                           <td>
                             {isEditingTitle ? (
@@ -421,63 +304,52 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                                 className="inline-cell-editor"
                                 autoFocus
                                 value={editProj.value}
-                                onChange={(e) =>
-                                  setEditProj((prev) =>
-                                    prev ? { ...prev, value: e.target.value } : prev
-                                  )
-                                }
-                                onBlur={commitProjEdit}
+                                onChange={(e) => setEditProj((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+                                onBlur={() => void commitProjEdit()}
                                 onKeyDown={(e) => {
-                                  if (e.key === 'Enter') commitProjEdit()
+                                  if (e.key === 'Enter') void commitProjEdit()
                                   if (e.key === 'Escape') setEditProj(null)
                                 }}
                                 onClick={(e) => e.stopPropagation()}
                               />
                             ) : (
-                              <div className="m-title-cell">
-                                <button
-                                  className={`signal-dot light-${activeLight} active row-single-dot`}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    onUpdateProject(proj.id, {
-                                      status: nextProjectLight(proj.status)
-                                    })
-                                  }}
-                                  title={LIGHT_LABELS[activeLight]}
-                                />
-                                <div className="min-w-0">
-                                  <div
-                                    className="m-row-title"
-                                    onDoubleClick={(e) => {
-                                      e.stopPropagation()
-                                      setEditProj({ id: proj.id, field: 'title', value: proj.title })
-                                    }}
-                                    title="单击进入画布，双击改名"
-                                  >
-                                    {proj.title}
-                                  </div>
-                                  {proj.gitRepoPath && (
-                                    <div className="m-row-sub">
-                                      <FolderGit2 size={11} />
-                                      <span>{proj.gitRepoPath.split('/').pop()}</span>
-                                    </div>
-                                  )}
+                              <div className="min-w-0">
+                                <div className="m-row-title" title="单击进入画布">
+                                  {proj.title}
                                 </div>
+                                {(proj.gitRepoPath || paperCount > 0) && (
+                                  <div className="m-row-sub">
+                                    {proj.gitRepoPath && (
+                                      <>
+                                        <FolderGit2 size={11} />
+                                        <span>{proj.gitRepoPath.split('/').pop()}</span>
+                                      </>
+                                    )}
+                                    {paperCount > 0 && (
+                                      <>
+                                        <BookOpen size={11} />
+                                        <span>{paperCount} 篇论文</span>
+                                      </>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             )}
+                          </td>
+
+                          <td onClick={(e) => e.stopPropagation()}>
+                            <StatusMenu
+                              value={proj.status}
+                              options={PROJECT_STATUSES}
+                              onChange={(status) => void onUpdateProject(proj.id, { status })}
+                            />
                           </td>
 
                           <td
                             className="m-editable"
                             onClick={(e) => {
                               e.stopPropagation()
-                              if (!isEditingIdea) {
-                                setEditProj({
-                                  id: proj.id,
-                                  field: 'coreIdea',
-                                  value: proj.coreIdea || ''
-                                })
-                              }
+                              if (!isEditingIdea) setEditProj({ id: proj.id, field: 'coreIdea', value: proj.coreIdea || '' })
                             }}
                           >
                             {isEditingIdea ? (
@@ -486,47 +358,43 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                                 autoFocus
                                 rows={2}
                                 value={editProj.value}
-                                onChange={(e) =>
-                                  setEditProj((prev) =>
-                                    prev ? { ...prev, value: e.target.value } : prev
-                                  )
-                                }
-                                onBlur={commitProjEdit}
+                                onChange={(e) => setEditProj((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+                                onBlur={() => void commitProjEdit()}
                                 onKeyDown={(e) => {
-                                  if (e.metaKey && e.key === 'Enter') commitProjEdit()
+                                  if (e.metaKey && e.key === 'Enter') void commitProjEdit()
                                   if (e.key === 'Escape') setEditProj(null)
                                 }}
                               />
                             ) : proj.coreIdea ? (
                               <div className="m-idea-text">{proj.coreIdea}</div>
                             ) : (
-                              <span className="m-placeholder">
-                                {tab === 'mindmap' ? '点击记录学习重点...' : '点击补充核心思路...'}
-                              </span>
+                              <span className="m-placeholder">{tab === 'mindmap' ? '点击记录学习重点...' : '点击补充核心思路...'}</span>
                             )}
                           </td>
 
                           <td style={{ textAlign: 'right' }}>
                             <div className="m-right-cell">
-                              <span className="m-meta-count">{proj.nodes.length} 节点</span>
-                              <div
-                                className="m-hover-actions"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <button
-                                  className="icon-btn"
-                                  onClick={() => onOpenProjectCanvas(proj.id)}
-                                  title="打开画布"
-                                >
-                                  <ArrowRight size={13} />
-                                </button>
-                                <button
-                                  className="icon-btn danger-text"
-                                  onClick={() => onDeleteProject(proj)}
-                                  title="删除"
-                                >
-                                  <Trash2 size={12} />
-                                </button>
+                              <div className="m-progress">
+                                {/* Hover actions replace only the stats line — never cover the metric chips */}
+                                <div className="m-progress-head">
+                                  <span className="m-meta-count">{nodeStats(proj)}</span>
+                                  <div className="m-hover-actions" onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      className="icon-btn"
+                                      onClick={() => setEditProj({ id: proj.id, field: 'title', value: proj.title })}
+                                      title="重命名"
+                                    >
+                                      <Pencil size={12} />
+                                    </button>
+                                    <button className="icon-btn" onClick={() => onOpenProjectCanvas(proj.id)} title="打开画布">
+                                      <ArrowRight size={13} />
+                                    </button>
+                                    <button className="icon-btn danger-text" onClick={() => void onDeleteProject(proj)} title="删除（移到废纸篓）">
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
+                                </div>
+                                <MetricChips metrics={metrics} max={2} className="is-right" />
                               </div>
                             </div>
                           </td>
@@ -537,8 +405,13 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                 </table>
               </div>
             )
+          ) : filteredPapers.length === 0 ? (
+            <div className="minimal-empty-card">
+              <BookOpen size={22} />
+              <div className="minimal-empty-title">{query ? '没有匹配的论文' : '还没有论文'}</div>
+              {!query && <div className="muted-text">Shiori 论文库会自动同步；也可以导入 arXiv，或把 PDF 拖到画布上</div>}
+            </div>
           ) : (
-            /* TAB 3: Shiori & Vault Papers Table */
             <div className="minimal-table-wrap">
               <table className="minimal-table">
                 <thead>
@@ -553,15 +426,25 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                   {filteredPapers.map((p) => {
                     const isEditIdea = editPaper?.id === p.id && editPaper.field === 'keyMechanism'
                     const isEditGap = editPaper?.id === p.id && editPaper.field === 'limitations'
-
                     return (
-                      <tr key={p.id} className="m-row" onClick={() => setOpenPaperId(p.id)}>
+                      <tr key={p.id} className="m-row" onClick={() => onOpenPaper(p.id)}>
                         <td>
-                          <div className="m-paper-title">{p.titleZh || p.title}</div>
-                          <div className="m-row-sub">
-                            {[p.venue, p.year, p.source === 'shiori' ? 'Shiori' : '']
-                              .filter(Boolean)
-                              .join(' · ')}
+                          <div className="m-paper-cell">
+                            {p.thumbPath ? (
+                              <img className="paper-thumb" src={window.ideas.fileUrl(p.thumbPath)} alt="" loading="lazy" />
+                            ) : (
+                              <div className="paper-thumb is-empty">
+                                <BookOpen size={12} />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="m-paper-title">{p.titleZh || p.title}</div>
+                              <div className="m-row-sub">
+                                {[p.venue, p.year, p.authors[0] ? `${p.authors[0]}${p.authors.length > 1 ? ' 等' : ''}` : '', p.source === 'shiori' ? 'Shiori' : '']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            </div>
                           </div>
                         </td>
 
@@ -569,11 +452,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                           className="m-editable"
                           onClick={(e) => {
                             e.stopPropagation()
-                            setEditPaper({
-                              id: p.id,
-                              field: 'keyMechanism',
-                              value: p.idea.keyMechanism || ''
-                            })
+                            setEditPaper({ id: p.id, field: 'keyMechanism', value: p.idea.keyMechanism || '' })
                           }}
                         >
                           {isEditIdea ? (
@@ -582,14 +461,10 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                               autoFocus
                               rows={2}
                               value={editPaper.value}
-                              onChange={(e) =>
-                                setEditPaper((prev) =>
-                                  prev ? { ...prev, value: e.target.value } : prev
-                                )
-                              }
-                              onBlur={commitPaperEdit}
+                              onChange={(e) => setEditPaper((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+                              onBlur={() => void commitPaperEdit()}
                               onKeyDown={(e) => {
-                                if (e.metaKey && e.key === 'Enter') commitPaperEdit()
+                                if (e.metaKey && e.key === 'Enter') void commitPaperEdit()
                                 if (e.key === 'Escape') setEditPaper(null)
                               }}
                             />
@@ -604,11 +479,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                           className="m-editable"
                           onClick={(e) => {
                             e.stopPropagation()
-                            setEditPaper({
-                              id: p.id,
-                              field: 'limitations',
-                              value: p.idea.limitations || ''
-                            })
+                            setEditPaper({ id: p.id, field: 'limitations', value: p.idea.limitations || '' })
                           }}
                         >
                           {isEditGap ? (
@@ -617,14 +488,10 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                               autoFocus
                               rows={2}
                               value={editPaper.value}
-                              onChange={(e) =>
-                                setEditPaper((prev) =>
-                                  prev ? { ...prev, value: e.target.value } : prev
-                                )
-                              }
-                              onBlur={commitPaperEdit}
+                              onChange={(e) => setEditPaper((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+                              onBlur={() => void commitPaperEdit()}
                               onKeyDown={(e) => {
-                                if (e.metaKey && e.key === 'Enter') commitPaperEdit()
+                                if (e.metaKey && e.key === 'Enter') void commitPaperEdit()
                                 if (e.key === 'Escape') setEditPaper(null)
                               }}
                             />
@@ -637,17 +504,13 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
 
                         <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
                           <div className="m-hover-actions always-subtle">
-                            <button
-                              className="icon-btn"
-                              onClick={() => handleTurnPaperIntoIdea(p)}
-                              title="以此论文立项并打开画布"
-                            >
+                            <button className="icon-btn" onClick={() => void onTurnPaperIntoProject(p)} title="以此论文立项并打开画布">
                               <ArrowRight size={13} />
                             </button>
                             {p.pdfPath && (
                               <button
                                 className="icon-btn"
-                                onClick={() => window.ideas.openPath(p.pdfPath!)}
+                                onClick={() => window.ideas.openPath(p.pdfPath!).catch((err) => onToast(errMsg(err)))}
                                 title="打开 PDF"
                               >
                                 <ExternalLink size={12} />
@@ -664,17 +527,6 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
           )}
         </div>
       </div>
-
-      {/* Editable Paper Detail & Shiori Guide Drawer */}
-      {openPaper && (
-        <PaperDetailDrawer
-          paper={openPaper}
-          onSavePaperIdea={onSavePaperIdea}
-          onTurnIntoProject={handleTurnPaperIntoIdea}
-          onClose={() => setOpenPaperId(null)}
-          onToast={onToast}
-        />
-      )}
     </div>
   )
 }

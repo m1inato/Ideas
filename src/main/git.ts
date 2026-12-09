@@ -1,143 +1,183 @@
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { isCommitHash } from '../shared/git'
 import type {
   GitCommitDetail,
+  GitCommitFile,
   GitCommitInfo,
   GitFileVersions,
   GitRepoSummary,
   GitStatusFile
 } from '../shared/types'
+import { atomicWrite, resolveInside } from './fsutil'
 
 const execFileAsync = promisify(execFile)
 
-async function runGit(repoPath: string, args: string[], maxBuffer = 10 * 1024 * 1024): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-C', repoPath, ...args], {
+/** quotePath=false: non-ASCII (e.g. Chinese) file names come back verbatim instead of "\346\226\260" */
+const GIT_CONFIG = ['-c', 'core.quotePath=false', '-c', 'color.ui=false', '-c', 'log.showSignature=false']
+
+async function runGit(repoPath: string, args: string[], maxBuffer = 16 * 1024 * 1024): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-C', repoPath, ...GIT_CONFIG, ...args], {
     maxBuffer,
-    env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }
+    env: { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
   })
   return stdout
+}
+
+function gitError(err: unknown, fallback: string): Error {
+  const e = err as { stderr?: string; message?: string }
+  const raw = `${e?.stderr ?? ''}\n${e?.message ?? ''}`
+  if (/Please tell me who you are|unable to auto-detect email address/i.test(raw)) {
+    return new Error(`${fallback}：Git 还没有设置用户名和邮箱，请先在终端运行 git config --global user.name "你的名字" 与 git config --global user.email "you@example.com"`)
+  }
+  if (/would be overwritten by checkout/i.test(raw)) {
+    return new Error(`${fallback}：工作区有未提交的改动会被覆盖，请先提交或暂存（git stash）`)
+  }
+  const msg = (e?.stderr || e?.message || '').toString().trim().split('\n').filter(Boolean).slice(-2).join(' ')
+  return new Error(msg ? `${fallback}：${msg}` : fallback)
 }
 
 export async function isGitRepo(repoPath: string): Promise<boolean> {
   if (!repoPath || !existsSync(repoPath)) return false
   try {
-    const out = await runGit(repoPath, ['rev-parse', '--is-inside-work-tree'])
-    return out.trim() === 'true'
+    return (await runGit(repoPath, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true'
   } catch {
     return false
   }
 }
 
-export async function getGitRepoSummary(repoPath: string, limit = 120): Promise<GitRepoSummary> {
-  if (!repoPath || !existsSync(repoPath)) {
-    return {
-      isRepo: false,
-      repoPath: repoPath || '',
-      branch: '',
-      headHash: '',
-      headShortHash: '',
-      branches: [],
-      dirtyFiles: [],
-      commits: [],
-      error: repoPath ? '目录不存在' : '未绑定代码仓库'
-    }
+function emptySummary(repoPath: string, error: string, extra: Partial<GitRepoSummary> = {}): GitRepoSummary {
+  return {
+    isRepo: false,
+    repoPath,
+    branch: '',
+    detached: false,
+    headHash: '',
+    headShortHash: '',
+    branches: [],
+    dirtyFiles: [],
+    commits: [],
+    error,
+    ...extra
   }
+}
 
-  const ok = await isGitRepo(repoPath)
-  if (!ok) {
-    return {
-      isRepo: false,
-      repoPath,
-      branch: '',
-      headHash: '',
-      headShortHash: '',
-      branches: [],
-      dirtyFiles: [],
-      commits: [],
-      error: '当前目录尚未初始化 Git 仓库'
-    }
+/* ------------------------------------------------------------------ */
+/* Status                                                               */
+/* ------------------------------------------------------------------ */
+
+const SECRET_RE = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|keystore)|id_(rsa|ed25519|ecdsa)(\.pub)?|credentials?(\..*)?\.json|.*secret.*|\.netrc|\.npmrc|\.pypirc)$/i
+const ARTIFACT_RE = /\.(pt|pth|ckpt|safetensors|bin|h5|hdf5|onnx|npz|npy|pkl|pickle|joblib|tar|zip|gz|tgz|7z|mp4|mov|avi|parquet|arrow|tfrecord|lmdb|mdb|db|sqlite)$/i
+const LARGE_BYTES = 20 * 1024 * 1024
+
+export function parseStatusZ(out: string): GitStatusFile[] {
+  const parts = out.split('\0')
+  const files: GitStatusFile[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i]
+    if (!entry || entry.length < 4) continue
+    const xy = entry.slice(0, 2)
+    const path = entry.slice(3)
+    let origPath: string | undefined
+    if (/[RC]/.test(xy)) origPath = parts[++i] || undefined
+    files.push({
+      code: xy.trim() || '?',
+      path,
+      origPath,
+      untracked: xy === '??',
+      isDir: path.endsWith('/')
+    })
   }
+  return files
+}
+
+async function flagFiles(repoPath: string, files: GitStatusFile[]): Promise<GitStatusFile[]> {
+  return Promise.all(
+    files.map(async (f) => {
+      const out: GitStatusFile = { ...f }
+      if (SECRET_RE.test(f.path.replace(/\/$/, ''))) out.flag = 'secret'
+      else if (ARTIFACT_RE.test(f.path)) out.flag = 'artifact'
+      if (!f.isDir && f.code !== 'D') {
+        try {
+          const st = await stat(join(repoPath, f.path))
+          out.sizeBytes = st.size
+          if (!out.flag && st.size > LARGE_BYTES) out.flag = 'large'
+        } catch {
+          // deleted / unreadable
+        }
+      }
+      return out
+    })
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Summary / log                                                        */
+/* ------------------------------------------------------------------ */
+
+export async function getGitRepoSummary(repoPath: string, limit = 120): Promise<GitRepoSummary> {
+  if (!repoPath) return emptySummary('', '未绑定代码仓库')
+  if (!existsSync(repoPath)) return emptySummary(repoPath, '目录不存在')
+  if (!(await isGitRepo(repoPath))) return emptySummary(repoPath, '当前目录尚未初始化 Git 仓库')
 
   let branch = ''
+  let detached = false
   try {
-    branch = (await runGit(repoPath, ['symbolic-ref', '--short', 'HEAD'])).trim()
+    branch = (await runGit(repoPath, ['symbolic-ref', '--short', '-q', 'HEAD'])).trim()
   } catch {
-    try {
-      branch = (await runGit(repoPath, ['rev-parse', '--short', 'HEAD'])).trim()
-    } catch {
-      branch = '(empty)'
-    }
+    detached = true
   }
 
   let headHash = ''
-  let headShortHash = ''
   try {
     headHash = (await runGit(repoPath, ['rev-parse', 'HEAD'])).trim()
-    headShortHash = headHash.slice(0, 7)
   } catch {
     headHash = ''
-    headShortHash = ''
   }
+  if (!branch && !detached) detached = Boolean(headHash)
 
   let branches: string[] = []
   try {
-    const out = await runGit(repoPath, ['branch', '--format=%(refname:short)'])
-    branches = out
+    branches = (await runGit(repoPath, ['branch', '--format=%(refname:short)']))
       .split('\n')
       .map((s) => s.trim())
-      .filter(Boolean)
+      .filter((s) => s && !s.startsWith('('))
   } catch {
     branches = []
   }
 
   let dirtyFiles: GitStatusFile[] = []
   try {
-    const out = await runGit(repoPath, ['status', '--porcelain'])
-    dirtyFiles = out
-      .split('\n')
-      .filter((line) => line.length >= 4)
-      .map((line) => ({
-        code: line.slice(0, 2).trim() || '?',
-        path: line.slice(3).trim()
-      }))
+    dirtyFiles = await flagFiles(repoPath, parseStatusZ(await runGit(repoPath, ['status', '--porcelain=v1', '-z'])))
   } catch {
     dirtyFiles = []
   }
 
   let commits: GitCommitInfo[] = []
   try {
-    const sep = '\x1f'
-    const recSep = '\x1e'
-    const fmt = ['%H', '%h', '%P', '%an', '%aI', '%ar', '%s', '%D'].join(sep) + recSep
-    const out = await runGit(repoPath, [
-      'log',
-      '--all',
-      '--topo-order',
-      `--max-count=${limit}`,
-      `--format=${fmt}`
-    ])
+    const fmt = ['%H', '%h', '%P', '%an', '%aI', '%ar', '%s', '%D'].join('%x1f') + '%x1e'
+    const out = await runGit(repoPath, ['log', '--all', '--topo-order', `--max-count=${Math.max(1, Math.min(2000, limit))}`, `--format=${fmt}`])
     commits = out
-      .split(recSep)
-      .map((rec) => rec.trim())
-      .filter(Boolean)
+      .split('\x1e')
+      .map((rec) => rec.replace(/^\n/, ''))
+      .filter((rec) => rec.trim())
       .map((rec) => {
-        const parts = rec.split(sep)
-        const refsRaw = parts[7] || ''
-        const refs = refsRaw
-          .split(',')
-          .map((r) => r.trim())
-          .filter(Boolean)
+        const p = rec.split('\x1f')
         return {
-          hash: parts[0] || '',
-          shortHash: parts[1] || '',
-          parents: (parts[2] || '').split(' ').filter(Boolean),
-          author: parts[3] || '',
-          date: parts[4] || '',
-          relativeDate: parts[5] || '',
-          subject: parts[6] || '',
-          refs
+          hash: p[0] || '',
+          shortHash: p[1] || '',
+          parents: (p[2] || '').split(' ').filter(Boolean),
+          author: p[3] || '',
+          date: p[4] || '',
+          relativeDate: p[5] || '',
+          subject: p[6] || '',
+          refs: (p[7] || '')
+            .split(',')
+            .map((r) => r.trim())
+            .filter(Boolean)
         }
       })
   } catch {
@@ -148,73 +188,90 @@ export async function getGitRepoSummary(repoPath: string, limit = 120): Promise<
     isRepo: true,
     repoPath,
     branch,
+    detached,
     headHash,
-    headShortHash,
+    headShortHash: headHash.slice(0, 7),
     branches,
     dirtyFiles,
     commits
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Commit detail / file versions                                        */
+/* ------------------------------------------------------------------ */
+
+function assertHash(hash: string): void {
+  if (typeof hash !== 'string' || !isCommitHash(hash)) throw new Error('非法的 Commit 哈希')
+}
+
+async function parentsOf(repoPath: string, hash: string): Promise<string[]> {
+  return (await runGit(repoPath, ['rev-list', '--parents', '-n', '1', hash])).trim().split(' ').slice(1).filter(Boolean)
+}
+
+function diffTreeArgs(hash: string, parents: string[]): string[] {
+  // First-parent diff for merges, "everything added" for root commits
+  return parents.length === 0 ? ['--no-commit-id', '--root', hash] : [`${hash}^1`, hash]
+}
+
+export function parseNameStatusZ(out: string): GitCommitFile[] {
+  const parts = out.split('\0')
+  const files: GitCommitFile[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const status = parts[i]
+    if (!status) continue
+    if (/^[RC]/.test(status)) {
+      const origPath = parts[++i]
+      const path = parts[++i]
+      if (path) files.push({ status, path, origPath })
+    } else {
+      const path = parts[++i]
+      if (path) files.push({ status, path })
+    }
+  }
+  return files
+}
+
+export function parseNumstatZ(out: string): Map<string, { add?: number; del?: number }> {
+  const parts = out.split('\0')
+  const counts = new Map<string, { add?: number; del?: number }>()
+  for (let i = 0; i < parts.length; i++) {
+    const m = parts[i].match(/^(\d+|-)\t(\d+|-)\t(.*)$/)
+    if (!m) continue
+    let path = m[3]
+    if (path === '') {
+      i++ // old path of a rename
+      path = parts[++i] ?? ''
+    }
+    counts.set(path, {
+      add: m[1] === '-' ? undefined : Number(m[1]),
+      del: m[2] === '-' ? undefined : Number(m[2])
+    })
+  }
+  return counts
+}
+
 export async function getGitCommitDetail(repoPath: string, hash: string): Promise<GitCommitDetail> {
-  const sep = '\x1f'
-  const metaOut = await runGit(repoPath, [
-    'show',
-    '-s',
-    `--format=%H${sep}%h${sep}%s${sep}%b${sep}%an${sep}%aI`,
-    hash
-  ])
-  const [fullHash, shortHash, subject, body, author, date] = metaOut.split(sep)
-
-  let stat = ''
+  assertHash(hash)
+  const meta = await runGit(repoPath, ['show', '-s', '--format=%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%aI', hash])
+  const [fullHash, shortHash, subject, body, author, date] = meta.split('\x1f')
+  const parents = await parentsOf(repoPath, hash)
+  let files: GitCommitFile[] = []
   try {
-    stat = await runGit(repoPath, ['show', '--stat', '--format=', hash])
+    const range = diffTreeArgs(hash, parents)
+    const [nameStatus, numstat] = await Promise.all([
+      runGit(repoPath, ['diff-tree', '-r', '-z', '-M', '--name-status', ...range]),
+      runGit(repoPath, ['diff-tree', '-r', '-z', '-M', '--numstat', ...range])
+    ])
+    const counts = parseNumstatZ(numstat)
+    files = parseNameStatusZ(nameStatus).map((f) => ({
+      ...f,
+      additions: counts.get(f.path)?.add,
+      deletions: counts.get(f.path)?.del
+    }))
   } catch {
-    stat = ''
+    files = []
   }
-
-  const files: { status: string; path: string; additions?: number; deletions?: number }[] = []
-  try {
-    const statusOut = await runGit(repoPath, ['show', '--name-status', '--format=', hash])
-    const numstatOut = await runGit(repoPath, ['show', '--numstat', '--format=', hash])
-    const counts = new Map<string, { add?: number; del?: number }>()
-    for (const line of numstatOut.split('\n')) {
-      const m = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/)
-      if (m) {
-        counts.set(m[3], {
-          add: m[1] === '-' ? undefined : Number(m[1]),
-          del: m[2] === '-' ? undefined : Number(m[2])
-        })
-      }
-    }
-    for (const line of statusOut.split('\n')) {
-      const trimmed = line.trim()
-      if (!trimmed) continue
-      const parts = trimmed.split('\t')
-      const status = parts[0]
-      const filePath = parts[parts.length - 1]
-      const c = counts.get(filePath)
-      files.push({
-        status,
-        path: filePath,
-        additions: c?.add,
-        deletions: c?.del
-      })
-    }
-  } catch {
-    // ignore file parsing errors
-  }
-
-  let diff = ''
-  try {
-    diff = await runGit(repoPath, ['show', '--patch', '--format=', '--unified=3', hash])
-    if (diff.length > 180000) {
-      diff = diff.slice(0, 180000) + '\n\n... [Diff 内容过长，已截断显示] ...'
-    }
-  } catch (err) {
-    diff = `无法获取 Diff: ${String(err)}`
-  }
-
   return {
     hash: (fullHash || hash).trim(),
     shortHash: (shortHash || hash.slice(0, 7)).trim(),
@@ -222,92 +279,142 @@ export async function getGitCommitDetail(repoPath: string, hash: string): Promis
     body: (body || '').trim(),
     author: (author || '').trim(),
     date: (date || '').trim(),
-    stat: stat.trim(),
-    diff,
     files
   }
 }
 
-export async function initGitRepo(repoPath: string): Promise<void> {
-  if (!(await isGitRepo(repoPath))) {
-    await runGit(repoPath, ['init'])
-    const gi = join(repoPath, '.gitignore')
-    if (!existsSync(gi)) {
-      writeFileSync(gi, '.DS_Store\n*.tmp\n', 'utf-8')
-    }
+const MAX_TEXT = 4 * 1024 * 1024
+const looksBinary = (s: string): boolean => s.slice(0, 8000).includes('\0')
+
+async function showBlob(repoPath: string, spec: string): Promise<string> {
+  try {
+    return await runGit(repoPath, ['show', spec], MAX_TEXT + 1024)
+  } catch {
+    return ''
   }
-}
-
-export async function commitAll(repoPath: string, message: string): Promise<{ committed: boolean; output: string }> {
-  await initGitRepo(repoPath)
-  await runGit(repoPath, ['add', '-A'])
-  const status = (await runGit(repoPath, ['status', '--porcelain'])).trim()
-  if (!status) {
-    return { committed: false, output: '没有需要提交的变更' }
-  }
-  const msg = message.trim() || `Snapshot ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`
-  const out = await runGit(repoPath, ['commit', '-m', msg])
-  return { committed: true, output: out.trim() }
-}
-
-export async function createBranchFrom(
-  repoPath: string,
-  branchName: string,
-  startPoint?: string
-): Promise<string> {
-  const cleanName = branchName.trim().replace(/\s+/g, '-')
-  if (!cleanName) throw new Error('分支名不能为空')
-  const args = startPoint ? ['checkout', '-b', cleanName, startPoint] : ['checkout', '-b', cleanName]
-  return (await runGit(repoPath, args)).trim()
-}
-
-export async function checkoutRef(repoPath: string, ref: string): Promise<string> {
-  const cleanRef = ref.trim()
-  if (!cleanRef) throw new Error('目标分支或 Commit 不能为空')
-  return (await runGit(repoPath, ['checkout', cleanRef])).trim()
 }
 
 export async function getGitCommitFileVersions(
   repoPath: string,
   hash: string,
-  filePath: string
+  filePath: string,
+  origPath?: string
 ): Promise<GitFileVersions> {
-  let original = ''
-  try {
-    original = await runGit(repoPath, ['show', `${hash}^:${filePath}`])
-  } catch {
-    original = ''
-  }
+  assertHash(hash)
+  if (typeof filePath !== 'string' || !filePath || filePath.startsWith('-')) throw new Error('非法文件路径')
+  const parents = await parentsOf(repoPath, hash)
+  const original = parents.length > 0 ? await showBlob(repoPath, `${hash}^1:${origPath || filePath}`) : ''
+  const modified = await showBlob(repoPath, `${hash}:${filePath}`)
 
-  let modified = ''
-  try {
-    modified = await runGit(repoPath, ['show', `${hash}:${filePath}`])
-  } catch {
-    modified = ''
-  }
-
-  const absPath = resolve(repoPath, filePath)
-  const rel = relative(resolve(repoPath), absPath)
-  const isSafe = !rel.startsWith('..') && !rel.startsWith('/')
-  const fileExists = isSafe && existsSync(absPath)
   let workingTree: string | null = null
-  if (fileExists) {
-    try {
-      workingTree = readFileSync(absPath, 'utf-8')
-    } catch {
-      workingTree = null
+  let fileExists = false
+  try {
+    const abs = await resolveInside(repoPath, filePath)
+    const st = await stat(abs)
+    if (st.isFile()) {
+      fileExists = true
+      if (st.size <= MAX_TEXT) workingTree = await readFile(abs, 'utf-8')
     }
+  } catch {
+    fileExists = false
   }
-
-  return { original, modified, workingTree, fileExists }
+  const isBinary = looksBinary(original) || looksBinary(modified) || (workingTree !== null && looksBinary(workingTree))
+  if (isBinary) return { original: '', modified: '', workingTree: null, fileExists, isBinary: true }
+  return { original, modified, workingTree, fileExists, isBinary: false }
 }
 
-export function writeRepoFile(repoPath: string, filePath: string, content: string): void {
-  const root = resolve(repoPath)
-  const absPath = resolve(root, filePath)
-  const rel = relative(root, absPath)
-  if (rel.startsWith('..') || rel.startsWith('/')) {
-    throw new Error('非法文件路径')
+/* ------------------------------------------------------------------ */
+/* Write operations                                                     */
+/* ------------------------------------------------------------------ */
+
+export async function initGitRepo(repoPath: string, ignoreLines = ['.DS_Store', '*.tmp']): Promise<void> {
+  if (await isGitRepo(repoPath)) return
+  await runGit(repoPath, ['init'])
+  const gi = join(repoPath, '.gitignore')
+  if (!existsSync(gi)) await writeFile(gi, `${ignoreLines.join('\n')}\n`, 'utf-8')
+}
+
+/**
+ * `files === 'all'`: stage everything (only used for the notes vault).
+ * Otherwise only the given paths — which must be part of the current status — are committed,
+ * leaving anything else (including files the user staged elsewhere) untouched.
+ */
+export async function commitChanges(
+  repoPath: string,
+  message: string,
+  files: string[] | 'all'
+): Promise<{ committed: boolean; output: string }> {
+  const msg = String(message ?? '').trim() || `Snapshot ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`
+  try {
+    if (files === 'all') {
+      await runGit(repoPath, ['add', '-A'])
+      const status = (await runGit(repoPath, ['status', '--porcelain=v1'])).trim()
+      if (!status) return { committed: false, output: '没有需要提交的变更' }
+      return { committed: true, output: (await runGit(repoPath, ['commit', '-m', msg])).trim() }
+    }
+    if (!Array.isArray(files) || files.length === 0) return { committed: false, output: '没有选择要提交的文件' }
+    const status = parseStatusZ(await runGit(repoPath, ['status', '--porcelain=v1', '-z']))
+    const allowed = new Map<string, GitStatusFile>()
+    for (const f of status) allowed.set(f.path, f)
+    const paths = new Set<string>()
+    for (const p of files) {
+      const entry = typeof p === 'string' ? allowed.get(p) : undefined
+      if (!entry) throw new Error(`文件不在当前改动列表中：${String(p)}`)
+      paths.add(entry.path)
+      if (entry.origPath) paths.add(entry.origPath)
+    }
+    const list = Array.from(paths)
+    await runGit(repoPath, ['add', '-A', '--', ...list])
+    const out = await runGit(repoPath, ['commit', '-m', msg, '--only', '--', ...list])
+    return { committed: true, output: out.trim() }
+  } catch (err) {
+    throw gitError(err, '提交失败')
   }
-  writeFileSync(absPath, content, 'utf-8')
+}
+
+export async function createBranchFrom(repoPath: string, branchName: string, startPoint?: string): Promise<string> {
+  const name = String(branchName ?? '').trim().replace(/\s+/g, '-')
+  if (!name) throw new Error('分支名不能为空')
+  try {
+    await runGit(repoPath, ['check-ref-format', '--branch', name])
+  } catch {
+    throw new Error(`分支名不合法：${name}`)
+  }
+  if (startPoint !== undefined) {
+    const branches = (await runGit(repoPath, ['branch', '--format=%(refname:short)'])).split('\n').map((s) => s.trim())
+    if (!isCommitHash(startPoint) && !branches.includes(startPoint)) throw new Error('非法的起点')
+  }
+  try {
+    const args = startPoint ? ['checkout', '-b', name, startPoint] : ['checkout', '-b', name]
+    return (await runGit(repoPath, args)).trim()
+  } catch (err) {
+    throw gitError(err, '创建分支失败')
+  }
+}
+
+export async function checkoutBranch(repoPath: string, branch: string): Promise<string> {
+  const branches = (await runGit(repoPath, ['branch', '--format=%(refname:short)'])).split('\n').map((s) => s.trim())
+  if (typeof branch !== 'string' || !branches.includes(branch)) throw new Error(`分支不存在：${String(branch)}`)
+  try {
+    return (await runGit(repoPath, ['checkout', branch, '--'])).trim()
+  } catch (err) {
+    throw gitError(err, '切换分支失败')
+  }
+}
+
+export async function writeRepoFile(repoPath: string, filePath: string, content: string): Promise<void> {
+  if (typeof content !== 'string') throw new Error('非法文件内容')
+  const abs = await resolveInside(repoPath, filePath)
+  await atomicWrite(abs, content)
+}
+
+/** Tracked + untracked-but-not-ignored files (respects .gitignore), cached briefly. */
+const lsCache = new Map<string, { at: number; files: string[] }>()
+export async function listRepoFiles(repoPath: string): Promise<string[]> {
+  const hit = lsCache.get(repoPath)
+  if (hit && Date.now() - hit.at < 5000) return hit.files
+  const out = await runGit(repoPath, ['ls-files', '-co', '--exclude-standard', '-z'], 64 * 1024 * 1024)
+  const files = out.split('\0').filter(Boolean)
+  lsCache.set(repoPath, { at: Date.now(), files })
+  return files
 }
