@@ -4,13 +4,15 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PaperRecord, ProjectRecord, ResearchNode } from '../shared/types'
 import { localDay, isWork, nodeById, owners, pendingFor, receipts } from '../shared/research'
 import { atomicWrite, isInside, verifyRevision } from './fsutil'
-import { compileBranchContext } from './context'
+import { compileBranchContext, compileBriefContext } from './context'
+import { planRev } from './revs'
 import { PartialWrite, updateBody, type VaultCtx } from './vault'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const identity = (n: ResearchNode) => typeof n.extra?.identity === 'string' ? n.extra.identity : n.authoredAt ?? n.id
-const binding = (node: ResearchNode) => ({ id: node.id, rev: node.rev, identity: identity(node) })
-type Binding = ReturnType<typeof binding>
+const binding = (node: ResearchNode) => ({ id: node.id, rev: node.rev, identity: identity(node), plan: planRev(node) })
+/** `plan` is absent in manifests written before plan fingerprints existed. */
+type Binding = Omit<ReturnType<typeof binding>, 'plan'> & { plan?: string }
 interface Manifest {
   project: string
   work: Binding
@@ -27,7 +29,7 @@ function requireWork(p: ProjectRecord, id: string): ResearchNode {
 
 /** The digest binds an exported receipt to the complete immutable local task,
  * including every parent version. Export is exclusive and never starts a job. */
-export async function handoff(p: ProjectRecord, id: string, output: string, papers: PaperRecord[]) {
+export async function handoff(p: ProjectRecord, id: string, output: string, papers: PaperRecord[], options: { full?: boolean } = {}) {
   const work = requireWork(p, id)
   const ideas = owners(p, work)
   if (!ideas.length) throw new Error('工作缺少上游 Idea，请先在画布关联')
@@ -48,7 +50,11 @@ export async function handoff(p: ProjectRecord, id: string, output: string, pape
   const meta: Manifest = {
     run, project: p.id, work: binding(work), ideas: ideas.map(binding), issued: new Date().toISOString()
   }
-  const background = compileBranchContext(p, id, papers, ideas.map((n) => n.id)).related
+  // The executor gets the frozen texts plus a short map of what is already known. The full branch
+  // (every sibling's plan and log, local paths) is opt-in: it grows with each round and means nothing on a server.
+  const background = options.full
+    ? compileBranchContext(p, id, papers, ideas.map((n) => n.id)).related
+    : compileBriefContext(p, id, papers, { handoff: true }).markdown
   const task = [
     '# ' + work.title,
     '课题 ' + p.id + ' · Work ' + work.id + '@' + work.rev + ' · ' + meta.issued,
@@ -93,7 +99,9 @@ export async function record(ctx: VaultCtx, p: ProjectRecord, id: string, raw: s
   const ideas = manifest.ideas.map((old) => {
     const n = nodeById(p, old.id)
     if (isWork(n) || identity(n) !== old.identity) throw new Error('原方案已被替换，请核实原节点')
-    return { id: n.id, rev: n.rev, snapshotRev: old.rev, changed: old.rev !== n.rev }
+    // Only a change to the plan text matters for applicability; proposals and judgments are commentary.
+    const changed = old.plan ? old.plan !== planRev(n) : old.rev !== n.rev
+    return { id: n.id, rev: n.rev, snapshotRev: old.rev, changed, ...(old.plan ? { plan: old.plan } : {}) }
   })
   const key = run + '.' + digest(raw)
   const prior = receipts(work).filter((r) => r.work === id && r.key.startsWith(run + '.'))
@@ -101,7 +109,7 @@ export async function record(ctx: VaultCtx, p: ProjectRecord, id: string, raw: s
   const variant = prior.some((r) => r.key !== key)
   let project = p
   if (!duplicate) {
-    const versions = Object.fromEntries(ideas.map((i) => [i.id, i.snapshotRev]))
+    const versions = Object.fromEntries(ideas.map((i) => [i.id, i.plan ? i.snapshotRev + ':' + i.plan : i.snapshotRev]))
     const body = work.body + [
       '\n', '## ' + (variant ? '同轮差异稿' : '工作回传') + ' · ' + localDay(new Date().toISOString()),
       '[下发快照](handoffs/' + run + '.md) · ' + ideas.map((i) => i.id + '@' + i.snapshotRev).join('、'), '',
@@ -113,5 +121,5 @@ export async function record(ctx: VaultCtx, p: ProjectRecord, id: string, raw: s
     project = saved.project
   }
   const pending = ideas.flatMap(({ id }) => pendingFor(project, nodeById(project, id)).map((r) => ({ idea: id, key: r.key })))
-  return { run, key, snapshot, duplicate, variant, ideas, pending, rev: nodeById(project, id).rev }
+  return { run, key, snapshot, duplicate, variant, ideas: ideas.map(({ plan: _plan, ...rest }) => rest), pending, rev: nodeById(project, id).rev }
 }

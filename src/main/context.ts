@@ -5,7 +5,7 @@ import {
   nodeById,
   owners,
   pendingFor, localDay, decisionsFor, proposalsFor, nodeHistory, workResult,
-  proposalActionLabel,
+  proposalActionLabel, proposalTopic, topicLabel, shortId,
   receipts,
   role,
   sourceOf,
@@ -16,11 +16,13 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { isDeadEnd, nodeStatusOption } from '../shared/status'
 import { estimateTokens } from '../shared/tokens'
 import { replaceInProse } from '../shared/mdLiterals'
+import { snapshotChanged, snapshotRevOf } from './revs'
 import type { DecisionEntry, NodeProposal, BranchContext, PaperRecord, ProjectRecord, ResearchNode } from '../shared/types'
 
-function opinion(p: NodeProposal): string {
+function opinion(p: NodeProposal, index?: number): string {
   return [
     p.id ? `[${p.id}]` : '',
+    index === undefined ? '' : topicLabel(proposalTopic(p, index)),
     p.author || 'Agent',
     proposalActionLabel(p.action).badge + (p.title ? `「${p.title}」` : ''),
     p.summary,
@@ -28,9 +30,11 @@ function opinion(p: NodeProposal): string {
   ].filter(Boolean).join(' · ')
 }
 
-function decisionLine(d: DecisionEntry): string {
+function decisionLine(d: DecisionEntry, currentJudgment?: string): string {
   const proposals = (d.proposals ?? []).map((p, i) => (i === d.chosen ? '所选 ' : '原建议 ') + oneLine(opinion(p), 140))
-  return [localDay(d.at), d.action, d.note, d.judgment && oneLine(d.judgment, 160), ...proposals].filter(Boolean).join(' · ')
+  // The current judgment is printed in full above; repeating it here only reads as a duplicate.
+  const judgment = d.judgment && (d.judgment === currentJudgment ? '（即当前判断）' : oneLine(d.judgment, 160))
+  return [localDay(d.at), d.action, d.note, judgment, ...proposals].filter(Boolean).join(' · ')
 }
 
 /** Relative image / link targets mean nothing to an LLM — make them absolute paths. */
@@ -144,7 +148,7 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
       const stamp = node.judgmentAt ? `（${localDay(node.judgmentAt)}）` : ''
       lines.push(`- 当前判断${stamp}：${node.judgment}`)
     }
-    for (const p of proposalsFor(node)) lines.push('- 待研究者复核 ' + opinion(p))
+    proposalsFor(node).forEach((p, i) => lines.push('- 待研究者复核 ' + opinion(p, i)))
     for (const d of decisionsFor(node).slice(-4)) lines.push('- 历史记录 ' + decisionLine(d))
     for (const media of node.media) lines.push('- 附件：' + media.label + ' ' +
       (/^https?:/.test(media.path) ? media.path : join(project.dirPath, media.path)))
@@ -155,8 +159,10 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
       if (current.length && !current.some((idea) => Object.hasOwn(r.versions, idea.id))) {
         lines.push('- 这次回传针对其他方案，仅作背景，不能作为本版验证。')
       }
-      const versions = Object.entries(r.versions).map(([id, rev]) => id + '@' + rev +
-        (nodeMap.get(id)?.rev !== rev ? '（现稿已有变化，需核对适用范围）' : ''))
+      const versions = Object.entries(r.versions).map(([id, entry]) => {
+        const now = nodeMap.get(id)
+        return id + '@' + snapshotRevOf(entry) + (!now || snapshotChanged(entry, now) ? '（下发后方案已改，需核对适用范围）' : '')
+      })
       lines.push('- 回传 ' + r.key + ' 针对 ' + versions.join('、') +
         (r.work !== node.id ? '，原工作 ' + r.work + '，仅作背景' : ''))
     }
@@ -298,7 +304,14 @@ function oneLine(s: string | undefined, max = 180): string {
  * Highlights current judgment, Work conclusions, historical trade-offs (abandoned/frozen),
  * unresolved Discussions, and a drill-down index so full bodies are fetched only on demand.
  */
-export function compileBriefContext(project: ProjectRecord, targetNodeId: string, papers: PaperRecord[]): BriefContext {
+export function compileBriefContext(
+  project: ProjectRecord,
+  targetNodeId: string,
+  papers: PaperRecord[],
+  options: { handoff?: boolean } = {}
+): BriefContext {
+  // In a handoff the reader is an executor on another machine: no review queue, no local paths, no CLI hints.
+  const forHandoff = Boolean(options.handoff)
   const nodeMap = new Map(project.nodes.map((n) => [n.id, n]))
   const paperMap = new Map(papers.map((p) => [p.id, p]))
   const target = nodeMap.get(targetNodeId)
@@ -348,10 +361,10 @@ export function compileBriefContext(project: ProjectRecord, targetNodeId: string
   }
 
   const lines: string[] = []
-  lines.push(`# 研究简报：${project.title}`)
+  lines.push(`# ${forHandoff ? '背景摘要' : '研究简报'}：${project.title}`)
   if (project.coreIdea || project.description) lines.push(`> ${oneLine(project.coreIdea || project.description, 220)}`)
-  if (project.gitRepoPath) lines.push(`- 绑定代码仓：\`${project.gitRepoPath}\``)
-  lines.push(`- 当前聚焦：\`${target.id}\` [${statusBadge(target)}] ${target.title}（REV \`${target.rev}\`）`)
+  if (project.gitRepoPath && !forHandoff) lines.push(`- 绑定代码仓：\`${project.gitRepoPath}\``)
+  lines.push(`- 当前聚焦：\`${target.id}\` [${statusBadge(target)}] ${target.title}${forHandoff ? '' : `（REV \`${target.rev}\`）`}`)
   if (target.frozen) lines.push('- **该节点已冻结**：保留历史结论，默认不围绕它继续派生工作，除非研究者要求解冻。')
   const targetSummary = typeof target.extra?.summary === 'string' ? target.extra.summary.trim() : ''
   if (targetSummary) lines.push(`- 核心主张：${oneLine(targetSummary, 240)}`)
@@ -366,21 +379,21 @@ export function compileBriefContext(project: ProjectRecord, targetNodeId: string
 
   // Current Judgment & Pending Proposal (check target first, then owning Ideas)
   const related = Array.from(new Set([target, ...lineage, ...currentIdeas, ...allRelatedWorks]))
-  const judgmentHolders = related.filter((n) => n.judgment || n.proposal)
+  const judgmentHolders = related.filter((n) => n.judgment || (!forHandoff && n.proposal))
   if (judgmentHolders.length > 0) {
-    lines.push('## 当前判断与待复核建议')
+    lines.push(forHandoff ? '## 当前判断' : '## 当前判断与待复核建议')
     for (const h of judgmentHolders) {
       const prefix = h.id === target.id ? '' : `[\`${h.id}\` ${h.title}] `
       if (h.judgment) {
         const stamp = h.judgmentAt ? `（${localDay(h.judgmentAt)}）` : ''
         lines.push(`- ${prefix}当前判断${stamp}：${h.judgment}`)
       }
-      for (const p of proposalsFor(h)) lines.push('- ' + prefix + '**待研究者拍板** ' + opinion(p))
+      if (!forHandoff) proposalsFor(h).forEach((p, i) => lines.push('- ' + prefix + '**待研究者拍板** ' + opinion(p, i)))
     }
     lines.push('')
   }
 
-  const history = nodeHistory(related)
+  const history = forHandoff ? [] : nodeHistory(related)
   const recent = history.filter(({ node }) => node === target).slice(0, 3)
   for (const item of history) {
     if (recent.length === 6) break
@@ -389,7 +402,7 @@ export function compileBriefContext(project: ProjectRecord, targetNodeId: string
   recent.sort((a, b) => b.entry.at.localeCompare(a.entry.at))
   if (recent.length) {
     lines.push('## 最近判断与决定（完整记录见单卡 read）')
-    for (const { node, entry } of recent) lines.push('- [' + node.id + '] ' + decisionLine(entry))
+    for (const { node, entry } of recent) lines.push('- [' + node.id + '] ' + decisionLine(entry, node.judgment))
     lines.push('')
   }
 
@@ -405,17 +418,42 @@ export function compileBriefContext(project: ProjectRecord, targetNodeId: string
     lines.push('')
   }
 
-  // Active / Adopted Works (known findings & ongoing verification)
-  const activeWorks = allRelatedWorks.filter((w) => !w.frozen && !isDeadEnd(w.status) && w.status !== 'paused')
+  // Active / Adopted Works in dependency order: each Work under its first upstream Work, siblings by number
+  const workIds = new Set(allRelatedWorks.map((w) => w.id))
+  const below = new Map<string, ResearchNode[]>()
+  const tops: ResearchNode[] = []
+  for (const w of allRelatedWorks) {
+    const up = w.parents.find((id) => workIds.has(id))
+    if (up) below.set(up, [...(below.get(up) ?? []), w])
+    else tops.push(w)
+  }
+  const byNumber = (a: ResearchNode, b: ResearchNode) => a.id.localeCompare(b.id, undefined, { numeric: true })
+  const workTree: { w: ResearchNode; depth: number }[] = []
+  const placed = new Set<string>()
+  const place = (w: ResearchNode, depth: number): void => {
+    if (placed.has(w.id)) return
+    placed.add(w.id)
+    workTree.push({ w, depth })
+    for (const c of (below.get(w.id) ?? []).sort(byNumber)) place(c, depth + 1)
+  }
+  tops.sort(byNumber).forEach((w) => place(w, 0))
+  allRelatedWorks.forEach((w) => place(w, 0))
+  const activeWorks = workTree.filter(({ w }) => !w.frozen && !isDeadEnd(w.status) && w.status !== 'paused')
   if (activeWorks.length > 0) {
-    lines.push('## 已有认识与工作进展')
-    for (const w of activeWorks) {
+    lines.push('## 已有认识与工作进展（按依赖缩进）')
+    for (const { w, depth } of activeWorks) {
       const resText = workResult(w)
       const sumText = typeof w.extra?.summary === 'string' && w.extra.summary.trim() ? w.extra.summary.trim() : ''
       const m = metricsLine(w)
       const st = workState(w)
+      const extraUps = w.parents.filter((id) => workIds.has(id)).slice(1)
+      const tags = [
+        w.id === target.id && forHandoff ? '本任务' : '',
+        triggerIds.has(w.id) ? '催生 ' + lineage.filter((n) => n.triggeredBy?.includes(w.id)).map((n) => shortId(n.id)).join('、') : '',
+        extraUps.length ? '另依赖 ' + extraUps.map(shortId).join('、') : ''
+      ].filter(Boolean)
       const bits = [resText ? oneLine(resText, 180) : sumText ? oneLine(sumText, 150) : '', m ? `指标 ${m}` : '', st].filter(Boolean)
-      lines.push(`- [\`${w.id}\` · ${statusBadge(w)}] ${w.title}${bits.length ? ` — ${bits.join(' | ')}` : ''}`)
+      lines.push(`${'  '.repeat(depth)}- [\`${w.id}\` · ${statusBadge(w)}] ${w.title}${tags.length ? `（${tags.join('；')}）` : ''}${bits.length ? ` — ${bits.join(' | ')}` : ''}`)
     }
     lines.push('')
   }
@@ -485,9 +523,13 @@ export function compileBriefContext(project: ProjectRecord, targetNodeId: string
   }
 
   // Pending server receipts waiting for Agent analysis
-  if (pending.length > 0) {
+  if (pending.length > 0 && !forHandoff) {
     lines.push('## 待 Agent 分析的服务器回传')
-    for (const r of pending) lines.push(`- Idea \`${r.idea}\` ← Work \`${r.work}\`（复核键 \`${r.key}\`）`)
+    for (const r of pending) {
+      const idea = nodeMap.get(r.idea)
+      const drift = idea && r.versions[r.idea] !== undefined && snapshotChanged(r.versions[r.idea], idea) ? '，下发后方案已改，需核对适用范围' : ''
+      lines.push(`- Idea \`${r.idea}\` ← Work \`${r.work}\`（复核键 \`${r.key}\`${drift}）`)
+    }
     lines.push('')
   }
 
@@ -502,13 +544,15 @@ export function compileBriefContext(project: ProjectRecord, targetNodeId: string
     ...(n.frozen ? { frozen: true } : {}),
     tokens: estimateTokens(n.body)
   }))
-  lines.push('## 按需深读（需要全文、公式推导或完整日志时再读取单卡）')
-  for (const item of drillDown) {
-    lines.push(`- \`ideas read ${project.id}/${item.id} --json\` · [${item.role}${item.frozen ? '/已冻结' : ''}] ${item.title}（正文约 ${item.tokens} tokens）`)
-  }
-  const otherIdeas = project.nodes.filter((n) => !drillNodes.has(n.id) && !activeIdeaIds.has(n.id))
-  if (otherIdeas.length > 0) {
-    lines.push(`- 课题内其他节点：${otherIdeas.map((n) => `\`${n.id}\``).join('、')}`)
+  if (!forHandoff) {
+    lines.push('## 按需深读（需要全文、公式推导或完整日志时再读取单卡）')
+    for (const item of drillDown) {
+      lines.push(`- \`ideas read ${project.id}/${item.id} --json\` · [${item.role}${item.frozen ? '/已冻结' : ''}] ${item.title}（正文约 ${item.tokens} tokens）`)
+    }
+    const otherIdeas = project.nodes.filter((n) => !drillNodes.has(n.id) && !activeIdeaIds.has(n.id))
+    if (otherIdeas.length > 0) {
+      lines.push(`- 课题内其他节点：${otherIdeas.map((n) => `\`${n.id}\``).join('、')}`)
+    }
   }
 
   const markdown = lines.join('\n').trim() + '\n'

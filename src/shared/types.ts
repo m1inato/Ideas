@@ -16,7 +16,7 @@ export type NodeType = 'hypothesis' | 'discussion' | 'experiment' | 'milestone'
 
 export type NodeStatus = 'active' | 'promising' | 'paused' | 'abandoned' | 'merged'
 
-export type ProposalAction = 'freeze' | 'unfreeze' | 'adopt' | 'abandon' | 'branch' | 'revisit' | 'review'
+export type ProposalAction = 'freeze' | 'unfreeze' | 'adopt' | 'abandon' | 'keep' | 'branch' | 'revisit' | 'review'
 
 export interface DecisionEntry {
   at: string
