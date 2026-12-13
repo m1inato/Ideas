@@ -73,7 +73,8 @@ describe('papers', () => {
 
     const ok = run('create', 'paper', '--id', '2603.04639', '--title', 'RoboMME', '--mechanism', '16 个任务', '--link', `${p}/n1`)
     expect(ok.linkedTo).toBe(`${p}/${idea.id}`)
-    for (const args of [['read', '--paper', '2603.04639'], ['read', '2603.04639']]) {
+    expect(run('read', 'n01').error).toContain('课题/节点')
+    for (const args of [['read', '--paper', '2603.04639'], ['read', '2603.04639'], ['read', `${p}/2603.04639`]]) {
       const card = run(...args)
       expect(card.paper).toMatchObject({ id: '2603.04639', mechanism: '16 个任务', citedBy: [{ project: p, id: idea.id }] })
     }

@@ -458,7 +458,11 @@ async function main() {
   }
 
   if (command === 'read' && v.paper !== undefined) return showPaper(await findPaper(requireValue(v.paper, '--paper').trim()))
-  if (command === 'read' && !target.includes('/')) return showPaper(await findPaper(target.trim()))
+  if (command === 'read' && !target.includes('/')) {
+    if (/^n\d+(?:-|$)/i.test(target.trim()) && !(await papers()).some((x) => x.id === target.trim()))
+      throw new Failure('请按 课题/节点 指定节点，例如 ideas read my-project/' + target.trim() + '；论文用 ideas read --paper ID')
+    return showPaper(await findPaper(target.trim()))
+  }
 
   if (command === 'list' && v.papers && v.reviews) throw new Failure('请分别使用 list --papers 或 list --reviews')
   if (command === 'list' && !v.papers && (v.reviews || v.project === undefined)) {
@@ -601,7 +605,15 @@ async function main() {
       const nodes = p.nodes.map(info)
       return output({ project: p.id, nodes }, treeText(p) || '课题内还没有节点')
     }
-    const n = nodeRaw === undefined ? undefined : resolveNode(p, nodeRaw)
+    let n: ResearchNode | undefined
+    try {
+      n = nodeRaw === undefined ? undefined : resolveNode(p, nodeRaw)
+    } catch (err) {
+      // "read P/2512.16911": agents reach for papers through the project they cite them in.
+      const paper = command === 'read' && nodeRaw ? (await papers()).find((x) => x.id === nodeRaw || x.arxiv === nodeRaw) : undefined
+      if (paper) return showPaper(paper)
+      throw err
+    }
     const triggers = v.trigger?.map((raw) => resolveLocal(p, raw, '触发工作'))
     if (triggers?.length && !v.remove && triggers.some((t) => !isWork(t))) throw new Failure('触发来源必须是 Work')
     const triggerIds = triggers?.map((t) => t.id)

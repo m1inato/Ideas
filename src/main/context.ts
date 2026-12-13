@@ -536,7 +536,7 @@ export function compileBriefContext(
   // Drill-down index (exact commands to fetch full bodies on demand)
   const drillNodes = new Map<string, ResearchNode>()
   drillNodes.set(target.id, target)
-  for (const n of [...ancestors, ...allRelatedWorks, ...discussions, ...tradeOffs]) drillNodes.set(n.id, n)
+  for (const n of [...ancestors, ...workTree.map(({ w }) => w), ...discussions, ...tradeOffs]) drillNodes.set(n.id, n)
   const drillDown: BriefDrillDownItem[] = Array.from(drillNodes.values()).map((n) => ({
     id: n.id,
     role: role(n),
@@ -546,8 +546,10 @@ export function compileBriefContext(
   }))
   if (!forHandoff) {
     lines.push('## 按需深读（需要全文、公式推导或完整日志时再读取单卡）')
+    const unique = (id: string) => project.nodes.filter((n) => shortId(n.id) === shortId(id)).length === 1
     for (const item of drillDown) {
-      lines.push(`- \`ideas read ${project.id}/${item.id} --json\` · [${item.role}${item.frozen ? '/已冻结' : ''}] ${item.title}（正文约 ${item.tokens} tokens）`)
+      const ref = unique(item.id) ? shortId(item.id) : item.id
+      lines.push(`- \`ideas read ${project.id}/${ref} --json\` · [${item.role}${item.frozen ? '/已冻结' : ''}] ${item.title}（正文约 ${item.tokens} tokens）`)
     }
     const otherIdeas = project.nodes.filter((n) => !drillNodes.has(n.id) && !activeIdeaIds.has(n.id))
     if (otherIdeas.length > 0) {
