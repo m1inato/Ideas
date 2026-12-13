@@ -16,22 +16,26 @@ Ideas 是本地优先的 macOS 研究工作台。课题总表、研究画布、S
 ideas list
 ideas list --project online
 ideas list --papers
+ideas list --reviews --project online
 ideas create idea --project online --file report.md --summary "一句核心主张"
 ideas brief online/n03 --json
 ideas read online/n03 --json
 ideas context online/n03 --json
+ideas read --paper paper-id --json
 ideas link online/n03 --paper paper-id
 ideas link online/n03 --paper paper-id --remove
 ideas create idea --from online/n03 --title "保留的另一版"
 ideas create work --under online/n03 --title "比较两种方法" --file plan.md
+ideas link online/n09 --parent n05
 ideas create discussion --under online/n03 --title "审稿意见与反例" --summary "记录关键质疑"
-ideas create idea --from online/n03 --trigger online/n07 --title "实验后的修正版"
+ideas create idea --from online/n03 --trigger online/n07 --title "实验后的修正版" --file v2.md
 ideas handoff online/n07 --out task.md
+ideas handoff online/n07 --out task-full.md --full
 ideas record online/n07 --file result.md --json
 ideas update online/n03 --file revised.md --expect "$REV" --review "$KEY"
 ~~~
 
-示例 ID 需换为命令返回的完整文件名去掉 .md。先用 brief 了解判断与进展，用 read 单独读取卡片与历史决定，需完整分支时才用 context。read 和 context 的 body 仅含当前正文，context 是只读关联材料，rev 是文件指纹。把修订后的 body 写到单独文件并传回对应 rev。更新主张可加 --summary，普通修订省略 --review。归档后复核写回用 pending 中实际处理过的键，多个键重复传 --review。重复导入同一原稿返回已有 ID。同轮相同回传去重，不同内容保留为差异稿。
+节点可写完整 ID（文件名去掉 .md）或编号简写 n03，课题 ID 大小写不敏感，`ideas <命令> --help` 显示该命令的用法。先用 brief 了解判断与进展，用 read 单独读取卡片与历史决定，需完整分支时才用 context。read 和 context 的 body 仅含当前正文，context 是只读关联材料，rev 是文件指纹；只有待复核建议或复核记录变化时，旧 rev 仍可写入。把修订后的 body 写到单独文件并传回对应 rev。更新主张可加 --summary，普通修订省略 --review。归档后复核写回用 pending 中实际处理过的键，多个键重复传 --review。重复导入同一原稿返回已有 ID。同轮相同回传去重，不同内容保留为差异稿。task.md 默认只带本 Work、所属 Idea 原文和精简背景，不含本机路径，--full 附整条分支。
 
 节点与画布由 App 和 CLI 共享跨进程锁。保存前复核内容，临时文件原子替换。旧版修订返回非零退出码与当前指纹、候选稿位置。冲突时读取新稿再合并。部分成功时先核对已保存路径。导出文件须选未占用的路径。重命名或删除交接目标后保留回传原件，先核对下发身份。用第三方编辑器时避免在保存同一瞬间写入同一份文件，外部编辑器不参与锁。
 
@@ -43,7 +47,7 @@ ideas update online/n03 --file revised.md --expect "$REV" --review "$KEY"
 | `⌘1` / `⌘2` | 总表 / 画布 |
 | `⌘\` | 显示 / 隐藏右侧边栏 |
 | `Enter` / `Tab` / `⇧Tab` | 向下开展或推进工作 / 向右派生新方案或并行工作 / 在工作卡触发下一轮想法（在想法卡建同级节点） |
-| `D` / `F` / `Space` | 侧挂独立讨论卡 / 聚焦阅读当前卡（再按 `F` 或 `Esc` 恢复） / 打开详情 |
+| `D` / `F` / `Space` | 挂独立讨论卡（Idea 上方、Work 左右侧） / 聚焦阅读当前卡（再按 `F` 或 `Esc` 恢复） / 打开详情 |
 | `⌘G` | 把选中的卡片打包成分组 |
 | `⌘F` / `⌘K` | 画布内搜索并跳转 |
 | `⌘Z` / `⇧⌘Z` | 撤销 / 重做（只回退这一步改动过的文件；之后被外部修改过的节点会保持不变并提示） |

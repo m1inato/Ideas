@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -17,6 +18,17 @@ function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
+/**
+ * Templates earlier versions of Ideas seeded (sha256 of the LF text, 16 hex). A vault copy equal to
+ * one of them was never edited by the user, so it may follow the bundled template.
+ */
+export const SHIPPED: Record<'skill' | 'research', string[]> = {
+  skill: ['76b15e86bd053ea7', 'bdd2cdb9f1dfb2cc', 'cd98e67d4d22c28f', 'f3edf884ce1114e7', '9093d3db807c0335'],
+  research: ['55c853bb753f500a', 'eecbbb5e7937ae1e']
+}
+const lf = (s: string): string => s.replace(/\r\n/g, '\n')
+export const templateDigest = (s: string): string => createHash('sha256').update(lf(s)).digest('hex').slice(0, 16)
+
 function vaultPaths(vaultPath: string) {
   const base = join(vaultPath, '.ideas')
   const skillDir = join(base, 'skills', 'ideas')
@@ -28,7 +40,9 @@ function vaultPaths(vaultPath: string) {
     refDir,
     skillPath: join(skillDir, 'SKILL.md'),
     researchPath: join(refDir, 'research.md'),
-    cliDocPath: join(refDir, 'cli.md')
+    cliDocPath: join(refDir, 'cli.md'),
+    /** Hash of the template last written per doc: tells an untouched copy from a user edit. */
+    statePath: join(base, 'templates.json')
   }
 }
 
@@ -107,12 +121,18 @@ export async function ensureAgentFiles(opts: AgentFilesOpts): Promise<{ cli: str
     readIfExists(src.cliDocPath)
   ])
 
-  if (tplSkill !== null && !existsSync(dst.skillPath)) {
-    await atomicWrite(dst.skillPath, tplSkill)
+  // Seed missing docs; upgrade copies the user never edited; never touch customized ones.
+  let state: Record<string, string> = {}
+  try { state = JSON.parse((await readIfExists(dst.statePath)) ?? '{}') } catch { state = {} }
+  const before = JSON.stringify(state)
+  for (const [key, tpl, path] of [['skill', tplSkill, dst.skillPath], ['research', tplResearch, dst.researchPath]] as const) {
+    if (tpl === null) continue
+    const current = await readIfExists(path)
+    const untouched = current !== null && (state[key] ? templateDigest(current) === state[key] : SHIPPED[key].includes(templateDigest(current)))
+    if (current === null || (untouched && lf(current) !== lf(tpl))) await atomicWrite(path, tpl)
+    if (current === null || untouched || lf(current) === lf(tpl)) state[key] = templateDigest(tpl)
   }
-  if (tplResearch !== null && !existsSync(dst.researchPath)) {
-    await atomicWrite(dst.researchPath, tplResearch)
-  }
+  if (JSON.stringify(state) !== before) await atomicWrite(dst.statePath, JSON.stringify(state, null, 2) + '\n')
   if (tplCliDoc !== null) {
     await writeIfDifferent(dst.cliDocPath, tplCliDoc)
   }

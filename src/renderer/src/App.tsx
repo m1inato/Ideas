@@ -1172,7 +1172,7 @@ export const App: React.FC = () => {
       : view === 'canvas' && activeProject
         ? '当前课题 ' + activeProject.id + '。'
         : ''
-    return '请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先用 brief 读当前判断、进展与决定，再按需用 read 深读单卡，按我的指示维护，在本会话反馈。'
+    return '请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先用 brief 读当前判断、进展与决定，再按需用 read 深读单卡；读写都通过 CLI，不直接读改库内文件。按我的指示维护，在本会话反馈。'
   }
 
   const handleHandoffNodeById = async (projectId: string, nodeId: string): Promise<void> => {
