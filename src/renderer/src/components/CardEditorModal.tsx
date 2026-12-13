@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronRight, ClipboardCopy, Copy, FolderOpen, GitFork, Link2, Snowflake, Trash2, X } from 'lucide-react'
 import { NODE_STATUSES, nodeStatusOption, normalizeNodeStatus } from '../../../shared/status'
-import { imagePaths, isDiscussion, isIdea, isWork, pendingFor, localDay, decisionsFor, progressAt, workResult, sourceOf, worksForIdea } from '../../../shared/research'
+import { contentKey, imagePaths, isDiscussion, isIdea, isWork, pendingFor, localDay, decisionsFor, progressAt, workResult, sourceOf, worksForIdea } from '../../../shared/research'
 import type { ProjectRecord, NodeType, ResearchNode, SaveNodeResult } from '../../../shared/types'
 import { errMsg, fileBytes, hasFiles, imageExt, isImageFile } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
@@ -66,6 +66,8 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
   const baseRevRef = useRef(node.rev)
+  /** Content the draft is based on; a newer revision with the same content only moved the review queue. */
+  const baseKeyRef = useRef(contentKey(node))
   const archived = useRef<{ draft: ResearchNode; path: string } | null>(null)
   const missing = Array.isArray(draft.extra?.unresolved) ? draft.extra.unresolved : []
   const pending = isWork(node) ? [] : pendingFor(project, node)
@@ -123,6 +125,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
     setDirty(false)
     setConflict(null)
     baseRevRef.current = node.rev
+    baseKeyRef.current = contentKey(node)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node.id])
 
@@ -132,7 +135,11 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
     if (!dirtyRef.current) {
       setDraft(structuredClone(node))
       baseRevRef.current = node.rev
+      baseKeyRef.current = contentKey(node)
       setConflict(null)
+    } else if (contentKey(node) === baseKeyRef.current) {
+      // An agent proposed or a review was marked: keep editing on top of the new revision.
+      baseRevRef.current = node.rev
     } else {
       setConflict(node)
     }
@@ -158,7 +165,10 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
         return false
       }
       const saved = res.project.nodes.find((n) => n.id === draftRef.current.id)
-      if (saved) baseRevRef.current = saved.rev
+      if (saved) {
+        baseRevRef.current = saved.rev
+        baseKeyRef.current = contentKey(saved)
+      }
       if (draftRef.current !== submitted) {
         setConflict((prev) => prev?.rev === saved?.rev ? null : prev)
         return false
@@ -186,6 +196,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
       dirtyRef.current = false
       setDraft(structuredClone(conflict))
       baseRevRef.current = conflict.rev
+      baseKeyRef.current = contentKey(conflict)
       setDirty(false)
       setConflict(null)
       onToast('候选稿保存在 ' + path)

@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { realpath, lstat } from 'node:fs/promises'
 import lockfile from 'proper-lockfile'
-import { computeAutoLayout, computeResearchLayout, DISCUSSION_NODE_W, PAPER_NODE_W, PAPER_NODE_H, estimatedHeight, nearby, subtreeRightEdge } from '../shared/layout'
+import { computeAutoLayout, computeResearchLayout, discussionSlot, PAPER_NODE_W, PAPER_NODE_H, estimatedHeight, nearby, subtreeRightEdge } from '../shared/layout'
 import { nodeStatusOption } from '../shared/status'
 import {
   cleanJudgment,
@@ -973,22 +973,20 @@ async function createNodeImpl(ctx: VaultCtx, input: CreateNodeInput): Promise<Cr
   const base = anchor && occupied[anchor.id]
   const explicitPos = sanitizePosition(input.position)
   const start = explicitPos ?? (base && anchor
-    ? discussion
-      ? { x: Math.round(base.x - DISCUSSION_NODE_W - 64), y: base.y }
-      : work
-        ? { x: base.x, y: base.y + estimatedHeight(anchor) + 54 }
-        : {
-            x:
-              project.kind === 'research'
-                ? Math.round(subtreeRightEdge(project.nodes, occupied, anchor.id, collapsedSet) + 96)
-                : base.x + 420,
-            y: base.y
-          }
+    ? work
+      ? { x: base.x, y: base.y + estimatedHeight(anchor) + 54 }
+      : {
+          x:
+            project.kind === 'research'
+              ? Math.round(subtreeRightEdge(project.nodes, occupied, anchor.id, collapsedSet) + 96)
+              : base.x + 420,
+          y: base.y
+        }
     : { x: 400, y: 120 })
   const pos =
     explicitPos ??
-    (discussion
-      ? nearby(occupied, project.nodes, start, 'down', estimatedHeight({ body, media }), DISCUSSION_NODE_W, 'vertical')
+    (discussion && base && anchor
+      ? discussionSlot(occupied, project.nodes, anchor, base, estimatedHeight({ body, media }))
       : nearby(occupied, project.nodes, start, work ? 'down' : 'right', estimatedHeight({ body, media })))
   if (parent) await verifyRevision(parent.filePath, parent.rev)
   const node = await writeNode(ctx, projectId, id, {
@@ -1229,6 +1227,15 @@ function updateReview(
   const log = decisionsFor(node)
   if (node.extra?.decisions !== undefined && (!Array.isArray(node.extra.decisions) || log.length !== node.extra.decisions.length)) {
     throw new Error('已有 decisions 字段格式不兼容，已保留原卡 ' + node.id)
+  }
+  // Rewording a judgment minutes after writing it is one decision, not two.
+  const last = log.at(-1)
+  const reword = changes.length === 1 && judgmentChanged && next.judgment && !reviewed && !note && last &&
+    last.action === '更新判断' && !last.proposals && !last.note &&
+    Date.parse(next.updatedAt) - Date.parse(last.at) < 15 * 60_000
+  if (reword) {
+    extra.decisions = [...log.slice(0, -1), { ...last, at: next.updatedAt, judgment: next.judgment }]
+    return { branchProposal, note }
   }
   extra.decisions = [
     ...log,

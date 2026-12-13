@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { localDay, nodeHistory, proposalActionLabel, proposalGroups, type ProposalGroup } from '../../../shared/research'
+import { localDay, nodeHistory, proposalActionLabel, proposalGroups, topicLabel, type ProposalGroup } from '../../../shared/research'
 import type { NodeProposal, ProjectRecord, ResearchNode } from '../../../shared/types'
 
 interface Navigation {
@@ -39,8 +39,10 @@ function DecisionGroupBlock({
     }
   }
 
+  const labelled = multiGroup || group.items.length > 1 || !/^(route|(branch|revisit|review|keep):)/.test(group.topic)
   return (
     <div className={multiGroup ? 'review-group-block is-multi' : 'review-group-block'}>
+      {labelled && <div className="review-group-topic">{topicLabel(group.topic)}{group.items.length > 1 ? ` · ${group.items.length} 方意见` : ''}</div>}
       {group.items.map(({ proposal: p, index }) => {
         const meta = proposalActionLabel(p.action)
         return (

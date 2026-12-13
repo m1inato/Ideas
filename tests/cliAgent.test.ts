@@ -129,6 +129,22 @@ describe('revisions and snapshots', () => {
   })
 })
 
+describe('decision log', () => {
+  it('keeps one entry when a judgment is reworded right away', () => {
+    const { run, file } = vault()
+    const { p, idea } = project(run, file)
+    const ref = `${p}/${idea.id}`
+    const a = run('update', ref, '--expect', idea.rev, '--judgment', '初判')
+    const b = run('update', ref, '--expect', a.rev, '--judgment', '当前判断：初判（措辞修正）')
+    const log = run('read', ref).decisions
+    expect(log).toHaveLength(1)
+    expect(log[0]).toMatchObject({ action: '更新判断', judgment: '初判（措辞修正）' })
+    expect(log[0].previousJudgment).toBeUndefined()
+    run('update', ref, '--expect', b.rev, '--freeze')
+    expect(run('read', ref).decisions).toHaveLength(2)
+  })
+})
+
 describe('handoff', () => {
   it('keeps the task compact and free of local paths unless --full is asked for', () => {
     const { dir, run, file } = vault()
