@@ -1,22 +1,37 @@
 # Ideas
 
-面向人工智能 / 具身智能 / LLM 研究者的 macOS 本地优先研究工作台：整合 **Idea 与研究课题总表**、**Shiori 论文库**、**无限画布分支探索**、**右侧全高可视化 Git 边栏** 与 **内置 VS Code (Monaco) Diff 编辑器**。
+Ideas 是本地优先的 macOS 研究工作台。课题总表、研究画布、Shiori 论文抽屉、Markdown 与 KaTeX 编辑器、Git 侧栏和 Monaco Diff 共用本机文件。研究者维护值得保留的关系和版本，Agent 在原会话整理正文、证据与交接。
 
-所有数据都是普通的 Markdown / YAML 文件，可以同时用 VS Code、Obsidian、Git 或 AI Agent 编辑——Ideas 会自动同步，并且不会覆盖外部的修改。
+[使用说明](使用说明.md) · [共享 Skill](skills/ideas/SKILL.md) · [CLI 入口](bin/ideas)
 
-## 核心工作流
+## 从画布到会话
 
-1. **Idea 与研究课题总表（`⌘1`）**
-   - 每一行一个研究课题：状态（`Idea 灵感` / `调研中` / `实验中` / `论文撰写` / `已完成` / `暂停`，点状态即可切换）、一句话核心思路（单击编辑）、关联论文数、绑定代码仓，以及节点统计和最有希望分支的核心指标。
-   - 单击行进入画布；悬停行可重命名 / 删除（删除会移到废纸篓）。
-   - **已读论文** 子页：只读同步 `~/Documents/Shiori/papers/` 的元数据、缩略图与导读，可通过 arXiv 编号或链接导入（重复导入不会覆盖笔记），记录 Core Problem / Core Idea / Limitations / Reusable，并一键「立项到画布」。
+把 Markdown 拖进课题，或让 Agent 导入。右侧留新方案，下方开工作，论文与想法之间的虚线可从任一端拖出。卡片显示主张、工作目标或回传首段。新工作无执行记录时按未运行处理。双击看原文、停止原因、草稿出处和待复核工作。设置中的「复制给 Agent 的接手说明」提供本机可用的 CLI 和 Skill 路径。Git 侧栏第一次收起，之后记住选择。
 
-2. **研究画布 + 右侧 Git 边栏（`⌘2`）**
-   - **画布**：卡片展示正文摘要、**核心指标**、放弃原因、Run 链接、附件数与 Git Commit 徽章；双击卡片打开编辑器（Markdown + KaTeX，可粘贴 / 拖入截图），其中「实验记录」面板可编辑指标、放弃原因、W&B 等 Run 链接与图片 / 视频附件。
-   - **拖放**：把图片 / 视频拖到空白处新建节点，拖到卡片上附加到该卡片；把 PDF 拖进来会建立论文条目（文件名带 arXiv 编号时自动补全元数据）。
-   - **复制给 AI（`⇧⌘C`）**：从根节点到当前节点的完整演进路径、沿途**已放弃的分支及原因**（避免模型重复建议）与关联论文笔记，并显示估算 token 数。
-   - **右侧边栏（`⌘\`）**：浏览绑定目录（大目录按需加载，搜索遵循 `.gitignore`）与 Markdown 文档；Git 视图展示分支泳道图，与画布节点双向锚定，可从任意提交新建分支。代码仓提交时逐个勾选文件，`.env`、密钥、模型权重与大文件默认不勾选。
-   - **Diff 编辑器**：双击提交查看并排 / 行内 Diff，或切到「编辑工作区 Diff」直接修改并 `⌘S` 保存；关闭时有未保存修改会先询问。
+## CLI
+
+打包后直接调用 Ideas.app/Contents/Resources/ideas，源码目录执行 npm run build 后可调用 bin/ideas。下文以 ideas 代称。所有命令支持 --json。默认使用 macOS Ideas 的 settings.json 和默认目录。隔离库使用 --vault PATH 或 IDEAS_VAULT，Shiori 可用 --shiori PATH 或 IDEAS_SHIORI 指向指定目录，显式切换 Vault 后默认查找其下的 Shiori。CLI 不启动窗口，不初始化库，不提交 Git。
+
+~~~sh
+ideas list
+ideas list --project online
+ideas list --papers
+ideas create idea --project online --file report.md --summary "一句核心主张"
+ideas context online/n03 --json
+ideas link online/n03 --paper paper-id
+ideas link online/n03 --paper paper-id --remove
+ideas create idea --from online/n03 --title "保留的另一版"
+ideas create work --under online/n03 --title "比较两种方法" --file plan.md
+ideas create discussion --under online/n03 --title "审稿意见与反例" --summary "记录关键质疑"
+ideas create idea --from online/n03 --trigger online/n07 --title "实验后的修正版"
+ideas handoff online/n07 --out task.md
+ideas record online/n07 --file result.md --json
+ideas update online/n03 --file revised.md --expect "$REV" --review "$KEY"
+~~~
+
+示例 ID 需换为命令返回的完整文件名去掉 .md。context --json 的 body 仅含当前正文，context 是只读关联材料，rev 是文件指纹。把修订后的 body 写到单独文件并传回对应 rev。更新主张可加 --summary，普通修订省略 --review。归档后复核写回用 pending 中实际处理过的键，多个键重复传 --review。重复导入同一原稿返回已有 ID。同轮相同回传去重，不同内容保留为差异稿。
+
+节点与画布由 App 和 CLI 共享跨进程锁。保存前复核内容，临时文件原子替换。旧版修订返回非零退出码与当前指纹、候选稿位置。冲突时读取新稿再合并。部分成功时先核对已保存路径。导出文件须选未占用的路径。重命名或删除交接目标后保留回传原件，先核对下发身份。用第三方编辑器时避免在保存同一瞬间写入同一份文件，外部编辑器不参与锁。
 
 ## 快捷键
 
@@ -25,12 +40,13 @@
 | `⌘P` | 全局搜索（课题、节点正文、论文笔记、作者、标签，支持中文） |
 | `⌘1` / `⌘2` | 总表 / 画布 |
 | `⌘\` | 显示 / 隐藏右侧边栏 |
-| `Tab` / `Enter` / `Space` | 新建子节点 / 同级节点 / 打开编辑器（焦点在画布时） |
+| `Enter` / `Tab` / `⇧Tab` | 向下开展或推进工作 / 向右派生新方案或并行工作 / 在工作卡触发下一轮想法（在想法卡建同级节点） |
+| `D` / `F` / `Space` | 侧挂独立讨论卡 / 聚焦阅读当前卡（再按 `F` 或 `Esc` 恢复） / 打开详情 |
 | `⌘G` | 把选中的卡片打包成分组 |
 | `⌘F` / `⌘K` | 画布内搜索并跳转 |
 | `⌘Z` / `⇧⌘Z` | 撤销 / 重做（只回退这一步改动过的文件；之后被外部修改过的节点会保持不变并提示） |
 | `⇧⌘V` | 把剪贴板内容粘贴为子节点 |
-| `⇧⌘C` | 复制当前分支上下文给 AI |
+| `⇧⌘C` | 复制当前正文、上游、文献、证据和待复核项给 AI |
 
 ## 本地存储目录
 
@@ -44,12 +60,13 @@
     └── <project-folder>/    # 文件夹名就是课题 ID
         ├── project.yaml     # 课题名称、核心 Idea、状态、关联论文与绑定代码仓
         ├── canvas.json      # 画布坐标、分组框、固定论文与视口
+        ├── handoffs/        # 导出任务的本机快照，独立于 Git
         ├── assets/          # 粘贴 / 拖入的图片、视频与附件
         └── nodes/           # 每个节点一个 .md 文件，文件名就是节点 ID
 ```
 
 - 文件名即 ID：复制一个节点文件会得到一个新节点；在 Finder 里重命名节点文件，子节点连线会自动跟随。
-- Ideas 只改写它认识的 frontmatter 字段，你自己加的字段（如 `aliases`、`priority`）会原样保留。
+- 正文修改保留未知字段与用户排版。新想法与工作沿用 hypothesis 和 experiment 类型，保留旧讨论和里程碑。导入的作者原稿整体作为正文，YAML 不会接管目标节点的关系。
 - 删除课题 / 节点会移到系统废纸篓。
 
 ## 安全
@@ -60,7 +77,7 @@
 ## 开发
 
 ```bash
-npm install
+npm ci
 npm run dev       # 开发模式启动
 npm run typecheck # TypeScript 类型检查（含测试）
 npm test          # Vitest 单元测试（Vault、论文、Git、路径安全、搜索、Markdown）
@@ -68,4 +85,4 @@ npm run build     # 编译主进程 / 预加载 / 渲染进程
 npm run pack      # 打包 macOS .app 到 dist/mac-arm64/Ideas.app
 ```
 
-需要 Node 22+ 与 git。
+开发需要 Node 22+ 与 git。macOS 本地构建可在打包后运行 codesign --force --deep --sign - dist/mac-arm64/Ideas.app。

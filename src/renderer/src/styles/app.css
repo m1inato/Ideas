@@ -3890,3 +3890,29 @@ button.crumb-title:hover {
   background-image: none;
   background-color: hsl(var(--card) / 0.72);
 }
+
+.calm-card-title, .calm-paper-title, .calm-paper-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.calm-paper-sub {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: hsl(var(--foreground) / 0.72);
+}
+.calm-card-body .card-text-p { -webkit-line-clamp: 4; }
+.calm-paper-card .target-handle:not(.connectingto) { opacity: 0; }
+.node-provenance {
+  font-size: 12px;
+  line-height: 1.6;
+  color: hsl(var(--muted-foreground));
+  max-height: 108px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.node-provenance summary { cursor: pointer; }

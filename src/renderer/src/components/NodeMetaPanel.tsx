@@ -22,8 +22,7 @@ function mediaAbsPath(projectDir: string, path: string): string {
 
 /** Metrics, "why we dropped it", run link and attachments — the experiment record of a node. */
 export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir, onChange, onToast }) => {
-  const hasMeta = draft.metrics.length > 0 || draft.media.length > 0 || Boolean(draft.failureReason)
-  const [open, setOpen] = useState(hasMeta || draft.status === 'abandoned' || draft.status === 'paused')
+  const [open, setOpen] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const deadEnd = draft.status === 'abandoned' || draft.status === 'paused'
 
@@ -88,7 +87,7 @@ export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir,
       <button type="button" className="node-meta-toggle" onClick={() => setOpen((v) => !v)}>
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         <span>实验记录</span>
-        <span className="node-meta-summary">{summary || '指标 · 放弃原因 · 附件'}</span>
+        {!open && summary && <span className="node-meta-summary">{summary}</span>}
       </button>
 
       {open && (
@@ -98,11 +97,11 @@ export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir,
             <div className="metric-editor">
               {draft.metrics.map((m, i) => (
                 <div key={i} className="metric-editor-row">
-                  <input placeholder="指标名 (Success Rate)" value={m.key} onChange={(e) => setMetric(i, { key: e.target.value })} />
-                  <input placeholder="数值 (76.5%)" value={m.value} onChange={(e) => setMetric(i, { value: e.target.value })} />
+                  <input placeholder="指标" value={m.key} onChange={(e) => setMetric(i, { key: e.target.value })} />
+                  <input placeholder="数值" value={m.value} onChange={(e) => setMetric(i, { value: e.target.value })} />
                   <input
                     className="metric-delta-input"
-                    placeholder="变化 (+8.5%)"
+                    placeholder="变化"
                     value={m.delta ?? ''}
                     onChange={(e) => setMetric(i, { delta: e.target.value || undefined })}
                   />
@@ -123,11 +122,10 @@ export const NodeMetaPanel: React.FC<NodeMetaPanelProps> = ({ draft, projectDir,
           </div>
 
           <div className={`node-meta-row ${deadEnd ? 'is-emphasis' : ''}`}>
-            <label>放弃 / 暂停原因</label>
+            <label>放弃原因</label>
             <textarea
               rows={2}
               value={draft.failureReason ?? ''}
-              placeholder="为什么这条路走不通？「复制给 AI」时会附上，避免模型再次建议同样的方案"
               onChange={(e) => onChange({ failureReason: e.target.value || undefined })}
             />
           </div>

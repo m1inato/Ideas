@@ -1,8 +1,10 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { compileBranchContext } from '../src/main/context'
 import {
   createNode,
+  createProject,
   deleteCanvasItems,
   deleteProject,
   ensureVault,
@@ -178,7 +180,7 @@ describe('undo / redo only touches what the action changed', () => {
 })
 
 describe('editor save conflict detection', () => {
-  it('refuses to overwrite a node changed on disk since it was opened, unless forced', async () => {
+  it('preserves the disk edit and the candidate on a stale editor save', async () => {
     const project = await loadProject(ctx, P)
     const node = project!.nodes.find((n) => n.id === 'n01-baseline')!
     const f = nodeFile('n01-baseline')
@@ -186,9 +188,10 @@ describe('editor save conflict detection', () => {
     const res = await saveNode(ctx, P, { ...node, body: 'mine' }, node.rev)
     expect(res.ok).toBe(false)
     expect(readFileSync(f, 'utf-8')).toContain('agent line')
-    const forced = await saveNode(ctx, P, { ...node, body: 'mine' }, node.rev, true)
-    expect(forced.ok).toBe(true)
-    expect(readFileSync(f, 'utf-8')).toContain('mine')
+    if (res.ok) throw new Error('expected a conflict')
+    expect(res.current.rev).not.toBe(node.rev)
+    expect(readFileSync(res.candidate!, 'utf-8')).toContain('mine')
+    expect(readFileSync(f, 'utf-8')).not.toContain('mine')
   })
 })
 
@@ -210,5 +213,67 @@ describe('canvas', () => {
     const project = await loadProject(ctx, P)
     expect(project!.canvas.positions['n01-baseline']).toEqual({ x: 999, y: 999 })
     expect(project!.canvas.viewport).toEqual({ x: 10, y: 20, zoom: 1.5 })
+  })
+})
+
+describe('work -> idea dashed trigger links', () => {
+  it('persists triggeredBy, places derived Idea right of Work subtree, rejects same-owner loop, and cleans up on delete + undo', async () => {
+    const proj = await createProject(ctx, { title: '触发测试', kind: 'research', empty: true })
+    const idea1 = await createNode(ctx, { projectId: proj.id, title: '方案一', type: 'hypothesis', position: { x: 120, y: 80 } })
+    const w1 = await createNode(ctx, { projectId: proj.id, title: '实验A', type: 'experiment', parents: [idea1.nodeId], position: { x: 120, y: 340 } })
+    const w2 = await createNode(ctx, { projectId: proj.id, title: '反例B', type: 'experiment', parents: [idea1.nodeId], body: '关键反例观察内容', position: { x: 540, y: 340 } })
+
+    // Derived Idea v2 triggered by w2 must sit strictly right of w2 (not collide at idea1.x + 420 = 540)
+    const idea2 = await createNode(ctx, {
+      projectId: proj.id,
+      title: '方案二',
+      type: 'hypothesis',
+      deriveFrom: idea1.nodeId,
+      triggeredBy: [w2.nodeId]
+    })
+    const loaded = (await loadProject(ctx, proj.id))!
+    const nIdea2 = loaded.nodes.find((n) => n.id === idea2.nodeId)!
+    expect(nIdea2.parents).toEqual([idea1.nodeId])
+    expect(nIdea2.triggeredBy).toEqual([w2.nodeId])
+    expect(loaded.canvas.positions[idea2.nodeId].x).toBeGreaterThan(540 + 352)
+
+    const branchCtx = compileBranchContext(loaded, idea2.nodeId, [])
+    expect(branchCtx.markdown).toContain('催生自工作 ' + w2.nodeId)
+    expect(branchCtx.markdown).toContain('关键反例观察内容')
+
+    // Linking w1 to its own owner idea1 is rejected, while linking w1 to idea2 succeeds
+    await expect(patchNode(ctx, proj.id, idea1.nodeId, { addTriggers: [w1.nodeId] })).rejects.toThrow(/隶属/)
+    await patchNode(ctx, proj.id, idea2.nodeId, { addTriggers: [w1.nodeId] })
+    expect((await loadProject(ctx, proj.id))!.nodes.find((n) => n.id === idea2.nodeId)!.triggeredBy).toEqual([w2.nodeId, w1.nodeId])
+
+    // Deleting w2 cleans up triggeredBy on idea2, and undo restores both w2 and the dashed link
+    const del = await deleteCanvasItems(ctx, proj.id, { nodeIds: [w2.nodeId] })
+    expect(del.project.nodes.find((n) => n.id === idea2.nodeId)!.triggeredBy).toEqual([w1.nodeId])
+    const undo = await revertChange(ctx, proj.id, del.record)
+    expect(undo.conflicts).toEqual([])
+    expect(undo.project.nodes.find((n) => n.id === idea2.nodeId)!.triggeredBy).toEqual([w2.nodeId, w1.nodeId])
+  })
+
+  it('persists summary edits via saveNode and attaches discussion nodes on the side without stealing Idea columns', async () => {
+    const proj = await createProject(ctx, { title: '讨论与摘要', kind: 'research', empty: true })
+    const idea = await createNode(ctx, { projectId: proj.id, title: '主思路', type: 'hypothesis', summary: '原始卡片摘要', position: { x: 400, y: 80 } })
+    const disc = await createNode(ctx, { projectId: proj.id, title: '评审讨论', type: 'discussion', parents: [idea.nodeId], body: '讨论要点内容' })
+    const loaded = (await loadProject(ctx, proj.id))!
+    // Discussion hangs to the left of the Idea (same side-attachment model as Papers)
+    expect(loaded.canvas.positions[disc.nodeId].x).toBeLessThan(loaded.canvas.positions[idea.nodeId].x)
+    expect(compileBranchContext(loaded, idea.nodeId, []).markdown).toContain('讨论要点内容')
+
+    // Editing card summary via saveNode updates frontmatter summary, and clearing removes it
+    const nIdea = loaded.nodes.find((n) => n.id === idea.nodeId)!
+    const saved1 = await saveNode(ctx, proj.id, { ...nIdea, extra: { ...(nIdea.extra ?? {}), summary: '修改后的摘要' } }, nIdea.rev)
+    expect(saved1.ok).toBe(true)
+    if (!saved1.ok) throw new Error('expected ok')
+    const after1 = saved1.project.nodes.find((n) => n.id === idea.nodeId)!
+    expect(after1.extra?.summary).toBe('修改后的摘要')
+
+    const saved2 = await saveNode(ctx, proj.id, { ...after1, extra: { ...(after1.extra ?? {}), summary: '' } }, after1.rev)
+    expect(saved2.ok).toBe(true)
+    if (!saved2.ok) throw new Error('expected ok')
+    expect(saved2.project.nodes.find((n) => n.id === idea.nodeId)!.extra?.summary).toBeUndefined()
   })
 })

@@ -34,6 +34,7 @@ export default function MonacoDiffModal({
   const containerRef = useRef<HTMLDivElement>(null)
   const diffEditorRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null)
   const modelsRef = useRef<{ orig?: monaco.editor.ITextModel; mod?: monaco.editor.ITextModel }>({})
+  const baseline = useRef<string | null>(null)
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
   const closingRef = useRef(false)
@@ -59,11 +60,14 @@ export default function MonacoDiffModal({
       setVersions(null)
       return
     }
+    baseline.current = null
+    setVersions(null)
     let cancelled = false
     window.ideas
       .gitFileVersions(repo, commitHash, selected.path, selected.origPath)
       .then((v) => {
         if (!cancelled) {
+          baseline.current = v.workingTree
           setVersions(v)
           setDirty(false)
         }
@@ -91,7 +95,13 @@ export default function MonacoDiffModal({
       renderIndicators: true
     })
     diffEditorRef.current = editor
+    const onMonacoEdit = (ev: Event): void => {
+      const action = (ev as CustomEvent<'undo' | 'redo'>).detail
+      editor.getModifiedEditor().trigger('keyboard', action, null)
+    }
+    window.addEventListener('ideas:monaco-edit', onMonacoEdit)
     return () => {
+      window.removeEventListener('ideas:monaco-edit', onMonacoEdit)
       editor.setModel(null)
       modelsRef.current.orig?.dispose()
       modelsRef.current.mod?.dispose()
@@ -106,7 +116,7 @@ export default function MonacoDiffModal({
     if (!editor) return
     editor.updateOptions({
       renderSideBySide: sideBySide,
-      readOnly: !(compareMode === 'working' && Boolean(versions?.fileExists) && !versions?.isBinary)
+      readOnly: !(compareMode === 'working' && versions?.workingTree != null && !versions.isBinary)
     })
   }, [sideBySide, compareMode, versions])
 
@@ -115,7 +125,7 @@ export default function MonacoDiffModal({
     if (!editor || !selected || !versions || versions.isBinary) return
     const lang = languageFor(selected.path)
     const leftText = compareMode === 'commit' ? versions.original : versions.modified
-    const rightText = compareMode === 'commit' ? versions.modified : (versions.workingTree ?? versions.modified)
+    const rightText = compareMode === 'commit' ? versions.modified : (baseline.current ?? versions.workingTree ?? versions.modified)
     const prev = modelsRef.current
     const orig = monaco.editor.createModel(leftText, lang)
     const mod = monaco.editor.createModel(rightText, lang)
@@ -134,7 +144,11 @@ export default function MonacoDiffModal({
     if (!selected || compareMode !== 'working' || !modelsRef.current.mod) return false
     setSaving(true)
     try {
-      await window.ideas.gitWriteFile(repo, selected.path, modelsRef.current.mod.getValue())
+      if (baseline.current === null) throw new Error('请重新读取工作区原稿')
+      const submitted = modelsRef.current.mod.getValue()
+      await window.ideas.gitWriteFile(repo, selected.path, submitted, baseline.current)
+      baseline.current = submitted
+      if (modelsRef.current.mod?.getValue() !== submitted) return false
       setDirty(false)
       onSavedWorkingFile()
       onToast(`已保存工作区文件：${selected.path}`)
@@ -179,7 +193,7 @@ export default function MonacoDiffModal({
       if (e.key === 'Escape') {
         e.preventDefault()
         void latestRef.current.requestClose()
-      } else if (e.metaKey && e.key.toLowerCase() === 's' && latestRef.current.compareMode === 'working' && dirtyRef.current) {
+      } else if (e.metaKey && !e.altKey && !e.ctrlKey && e.code === 'KeyS' && latestRef.current.compareMode === 'working' && dirtyRef.current) {
         e.preventDefault()
         void latestRef.current.handleSaveWorking()
       }

@@ -59,12 +59,13 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   onToast
 }) => {
   const [tab, setTab] = useState<'research' | 'mindmap' | 'papers'>('research')
+  const [paperSort, setPaperSort] = useState<'recent' | 'year' | 'title'>('recent')
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [newIdea, setNewIdea] = useState('')
   const [editProj, setEditProj] = useState<{ id: string; field: 'title' | 'coreIdea'; value: string } | null>(null)
-  const [editPaper, setEditPaper] = useState<{ id: string; field: 'keyMechanism' | 'limitations'; value: string } | null>(null)
+  const [editPaper, setEditPaper] = useState<{ id: string; field: 'keyMechanism' | 'limitations'; value: string; original: string } | null>(null)
   const [showArxiv, setShowArxiv] = useState(false)
   const [arxivInput, setArxivInput] = useState('')
   const [importing, setImporting] = useState(false)
@@ -81,14 +82,22 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
 
   const filteredPapers = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return papers
-    return papers.filter((p) =>
+    const sorted =
+      paperSort === 'recent'
+        ? papers
+        : [...papers].sort((a, b) =>
+            paperSort === 'year'
+              ? (b.year || '').localeCompare(a.year || '')
+              : (a.titleZh || a.title).localeCompare(b.titleZh || b.title, 'zh')
+          )
+    if (!q) return sorted
+    return sorted.filter((p) =>
       [p.title, p.titleZh, p.venue, p.year, p.arxiv, p.authors.join(' '), p.tags.join(' '), p.idea.keyMechanism, p.idea.limitations, p.idea.coreProblem]
         .join(' ')
         .toLowerCase()
         .includes(q)
     )
-  }, [papers, query])
+  }, [papers, query, paperSort])
 
   const commitProjEdit = async (): Promise<void> => {
     if (!editProj) return
@@ -109,8 +118,8 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
     const paper = papers.find((p) => p.id === target.id)
     if (!paper) return
     const val = target.value.trim()
-    if (paper.idea[target.field] === val) return
-    await onPatchPaper(paper.id, { idea: { [target.field]: val } })
+    if (target.original.trim() === val || paper.idea[target.field] === val) return
+    await onPatchPaper(paper.id, { idea: { [target.field]: val }, expectedIdea: { [target.field]: target.original } })
   }
 
   const handleQuickAdd = async (e: React.FormEvent, openNow = false): Promise<void> => {
@@ -147,6 +156,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   }
 
   const switchTab = (t: typeof tab): void => {
+    setQuery('')
     setTab(t)
     setAdding(false)
     setShowArxiv(false)
@@ -164,26 +174,43 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
             <button className={`overview-tab ${tab === 'research' ? 'active' : ''}`} onClick={() => switchTab('research')}>
               <GitFork size={14} />
               <span>研究课题</span>
-              <span className="overview-badge">{researchProjects.length}</span>
             </button>
             <button className={`overview-tab ${tab === 'mindmap' ? 'active' : ''}`} onClick={() => switchTab('mindmap')}>
               <Network size={14} />
               <span>学习导图</span>
-              <span className="overview-badge">{mindmapProjects.length}</span>
             </button>
             <button className={`overview-tab ${tab === 'papers' ? 'active' : ''}`} onClick={() => switchTab('papers')}>
               <BookOpen size={14} />
               <span>已读论文</span>
-              <span className="overview-badge">{papers.length}</span>
             </button>
           </div>
 
           <div className="minimal-actions">
+            {tab === 'papers' && (
+              <div className="paper-sort-group" role="group" aria-label="论文排序">
+                {(
+                  [
+                    ['recent', '默认'],
+                    ['year', '年份'],
+                    ['title', '标题']
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`paper-sort-btn ${paperSort === key ? 'active' : ''}`}
+                    onClick={() => setPaperSort(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="minimal-search" title="全局搜索节点正文：⌘P">
               <Search size={14} />
               <input
                 type="text"
-                placeholder={tab === 'papers' ? '过滤标题 / 作者 / 标签...' : '过滤课题...'}
+                placeholder={tab === 'papers' ? '标题、作者、标签' : '课题'}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -210,7 +237,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
             <input
               type="text"
               autoFocus
-              placeholder={tab === 'mindmap' ? '学习导图主题（如：RLHF / GRPO 推导脉络、VLA 架构综述）...' : '课题或 Idea 名称...'}
+              placeholder={tab === 'mindmap' ? '学习导图主题' : '课题名称'}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               style={{ flex: 1 }}
@@ -240,7 +267,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
             <input
               type="text"
               autoFocus
-              placeholder="arXiv 编号或链接，例如 2405.12345、hep-th/9901001；PDF 也可以直接拖到画布上"
+              placeholder="arXiv ID / URL"
               value={arxivInput}
               onChange={(e) => setArxivInput(e.target.value)}
               style={{ flex: 1 }}
@@ -262,25 +289,13 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                 <div className="minimal-empty-title">
                   {query ? '没有匹配的课题' : tab === 'mindmap' ? '还没有学习导图' : '还没有研究课题'}
                 </div>
-                {!query && (
-                  <>
-                    <div className="muted-text">
-                      {tab === 'mindmap'
-                        ? '用来梳理课程知识、论文脉络或算法推导——进入画布后按 Tab 向外发散分支，Enter 新增同级节点'
-                        : '记录你的研究 Idea，点击任意一行进入对应画布继续推演'}
-                    </div>
-                    <button className="btn btn-primary btn-xs" style={{ marginTop: 6 }} onClick={() => setAdding(true)}>
-                      <Plus size={12} /> {tab === 'mindmap' ? '新建第一张学习导图' : '新建第一个研究课题'}
-                    </button>
-                  </>
-                )}
               </div>
             ) : (
               <div className="minimal-table-wrap">
                 <table className="minimal-table">
                   <thead>
                     <tr>
-                      <th style={{ width: '27%' }}>{tab === 'mindmap' ? '学习导图' : '课题 / Idea'}</th>
+                      <th style={{ width: '27%' }}>{tab === 'mindmap' ? '学习导图' : '课题'}</th>
                       <th style={{ width: '12%' }}>状态</th>
                       <th style={{ width: '37%' }}>{tab === 'mindmap' ? '知识范围 / 核心脉络' : '核心思路'}</th>
                       <th style={{ width: '24%', textAlign: 'right' }}>进展</th>
@@ -307,6 +322,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                                 onChange={(e) => setEditProj((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
                                 onBlur={() => void commitProjEdit()}
                                 onKeyDown={(e) => {
+                                  if (e.nativeEvent.isComposing) return
                                   if (e.key === 'Enter') void commitProjEdit()
                                   if (e.key === 'Escape') setEditProj(null)
                                 }}
@@ -328,7 +344,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                                     {paperCount > 0 && (
                                       <>
                                         <BookOpen size={11} />
-                                        <span>{paperCount} 篇论文</span>
+                                        <span>{paperCount}</span>
                                       </>
                                     )}
                                   </div>
@@ -367,9 +383,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                               />
                             ) : proj.coreIdea ? (
                               <div className="m-idea-text">{proj.coreIdea}</div>
-                            ) : (
-                              <span className="m-placeholder">{tab === 'mindmap' ? '点击记录学习重点...' : '点击补充核心思路...'}</span>
-                            )}
+                            ) : null}
                           </td>
 
                           <td style={{ textAlign: 'right' }}>
@@ -409,7 +423,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
             <div className="minimal-empty-card">
               <BookOpen size={22} />
               <div className="minimal-empty-title">{query ? '没有匹配的论文' : '还没有论文'}</div>
-              {!query && <div className="muted-text">Shiori 论文库会自动同步；也可以导入 arXiv，或把 PDF 拖到画布上</div>}
+
             </div>
           ) : (
             <div className="minimal-table-wrap">
@@ -417,8 +431,8 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                 <thead>
                   <tr>
                     <th style={{ width: '34%' }}>论文</th>
-                    <th style={{ width: '32%' }}>Core Idea</th>
-                    <th style={{ width: '24%' }}>Limitations / Gap</th>
+                    <th style={{ width: '32%' }}>方法</th>
+                    <th style={{ width: '24%' }}>局限</th>
                     <th style={{ width: '10%', textAlign: 'right' }}></th>
                   </tr>
                 </thead>
@@ -440,7 +454,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                             <div className="min-w-0">
                               <div className="m-paper-title">{p.titleZh || p.title}</div>
                               <div className="m-row-sub">
-                                {[p.venue, p.year, p.authors[0] ? `${p.authors[0]}${p.authors.length > 1 ? ' 等' : ''}` : '', p.source === 'shiori' ? 'Shiori' : '']
+                                {[p.venue, p.year, p.authors[0] ? `${p.authors[0]}${p.authors.length > 1 ? ' 等' : ''}` : '']
                                   .filter(Boolean)
                                   .join(' · ')}
                               </div>
@@ -452,7 +466,8 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                           className="m-editable"
                           onClick={(e) => {
                             e.stopPropagation()
-                            setEditPaper({ id: p.id, field: 'keyMechanism', value: p.idea.keyMechanism || '' })
+                            if (e.target instanceof HTMLTextAreaElement) return
+                            setEditPaper({ id: p.id, field: 'keyMechanism', original: p.idea.keyMechanism || '', value: p.idea.keyMechanism || '' })
                           }}
                         >
                           {isEditIdea ? (
@@ -470,16 +485,15 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                             />
                           ) : p.idea.keyMechanism ? (
                             <div className="m-idea-text">{p.idea.keyMechanism}</div>
-                          ) : (
-                            <span className="m-placeholder">记录核心 Idea...</span>
-                          )}
+                          ) : null}
                         </td>
 
                         <td
                           className="m-editable"
                           onClick={(e) => {
                             e.stopPropagation()
-                            setEditPaper({ id: p.id, field: 'limitations', value: p.idea.limitations || '' })
+                            if (e.target instanceof HTMLTextAreaElement) return
+                            setEditPaper({ id: p.id, field: 'limitations', original: p.idea.limitations || '', value: p.idea.limitations || '' })
                           }}
                         >
                           {isEditGap ? (
@@ -497,9 +511,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                             />
                           ) : p.idea.limitations ? (
                             <div className="m-idea-text muted">{p.idea.limitations}</div>
-                          ) : (
-                            <span className="m-placeholder">记录局限性...</span>
-                          )}
+                          ) : null}
                         </td>
 
                         <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>

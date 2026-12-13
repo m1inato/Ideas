@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+if [ -x "$here/../MacOS/Ideas" ]; then
+  exec env ELECTRON_RUN_AS_NODE=1 "$here/../MacOS/Ideas" "$here/cli.cjs" "$@"
+elif [ -x "$here/Ideas.app/Contents/Resources/ideas" ]; then
+  exec "$here/Ideas.app/Contents/Resources/ideas" "$@"
+elif [ -f "$here/../out/cli.cjs" ]; then
+  exec node "$here/../out/cli.cjs" "$@"
+else
+  echo '请将 ideas 与 Ideas.app 放在同一目录。源码检出请先运行 npm run build。' >&2
+  exit 1
+fi

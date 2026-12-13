@@ -1,3 +1,6 @@
+import { isWork, receipts } from '../../../shared/research'
+import type { ResearchNode } from '../../../shared/types'
+
 export type CardTextBlock =
   | { kind: 'h'; text: string }
   | { kind: 'li'; text: string }
@@ -9,7 +12,7 @@ export function stripInline(s: string): string {
   return s
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/<[^>]+>/g, '')
+    .replace(/<\/?[a-zA-Z][\w-]*(?:\s+[^<>]*)?\/?>/g, '')
     .replace(/(\*\*|__)(.+?)\1/g, '$2')
     .replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, '$1$2')
     .replace(/~~(.+?)~~/g, '$1')
@@ -67,4 +70,25 @@ export function summarizeForCard(body: string, maxBlocks = 7, maxChars = 360): C
   flush()
   // A heading with nothing under it (e.g. the empty template sections of a new node) is noise
   return blocks.filter((b, i) => b.kind !== 'h' || (i + 1 < blocks.length && blocks[i + 1].kind !== 'h'))
+}
+
+export function firstParagraph(body: string, title = ''): string {
+  const text = body.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?\n---[ \t]*\r?\n/, '')
+    .replace(/<!--[\s\S]*?-->/g, '').replace(/^\$\$[\s\S]*?\$\$/gm, '')
+  const clean = (s: string) => s.replace(/[\s。!！?？]+/g, '').replace(/\.$/, '').toLowerCase()
+  const blocks = summarizeForCard(text, 36, 4000)
+  for (const b of blocks) {
+    if (b.kind === 'h' || clean(b.text) === clean(title)) continue
+    if (/^(?:[.·…_—\s-]+|待[补填写定][充写完善]*|暂无(?:内容)?|todo|tbd|placeholder|\[待[补填写定][充写完善]*\]|\|.*\|)\s*[：:。.]*$/i.test(b.text)) continue
+    return b.text.slice(0, 260)
+  }
+  return ''
+}
+
+export function cardPreview(n: ResearchNode): string {
+  const latest = isWork(n) ? receipts(n).filter((r) => r.work === n.id).at(-1) : undefined
+  const result = isWork(n) && typeof n.extra?.result === 'string' ? n.extra.result : ''
+  const summary = typeof n.extra?.summary === 'string' ? n.extra.summary : ''
+  if (latest) return firstParagraph(latest.body, n.title)
+  return firstParagraph(result, n.title) || firstParagraph(summary, n.title) || firstParagraph(n.body, n.title)
 }

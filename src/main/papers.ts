@@ -9,9 +9,10 @@ import type {
   SavePaperResult
 } from '../shared/types'
 import { asString, asStringArray, parseDoc, stringifyDoc } from './frontmatter'
-import { atomicWrite, hashContent, isInside, slugify } from './fsutil'
+import { randomUUID } from 'node:crypto'
+import { resolveInside, atomicWrite, hashContent, isInside, slugify } from './fsutil'
 import { loadShioriPapers, type ShioriPaperRaw } from './shiori'
-import { withLock } from './vault'
+import { withLock, withVaultLock } from './vault'
 
 export type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<Response>
 
@@ -240,7 +241,8 @@ async function writeNote(
   data.limitations = input.idea.limitations ?? ''
   data.reusableComponents = input.idea.reusableComponents ?? ''
   data.updatedAt = new Date().toISOString()
-  await atomicWrite(target, stringifyDoc(data, input.notesBody ?? ''))
+  // Serialize publication with CLI writes without holding the vault lock over a network request.
+  await withVaultLock(ctx, () => atomicWrite(target, stringifyDoc(data, input.notesBody ?? ''), current?.rev || null))
 }
 
 function validateInput(input: SavePaperIdeaInput): void {
@@ -252,12 +254,16 @@ async function findPaper(ctx: PaperCtx, id: string): Promise<PaperRecord | undef
   return (await listPapers(ctx)).find((p) => p.id === id)
 }
 
-export function savePaper(ctx: PaperCtx, input: SavePaperIdeaInput, baseRev: string, force = false): Promise<SavePaperResult> {
+export function savePaper(ctx: PaperCtx, input: SavePaperIdeaInput, baseRev: string): Promise<SavePaperResult> {
   return withLock('papers', async () => {
     validateInput(input)
     const current = await findPaper(ctx, input.id)
-    if (!force && (current?.rev ?? '') !== (baseRev ?? '')) {
-      if (current) return { ok: false, conflict: true, current }
+    if ((current?.rev ?? '') !== (baseRev ?? '')) {
+      const candidate = await resolveInside(ctx.vaultPath, join('.ideas-conflicts', 'papers', randomUUID() + '.md'))
+      const { notesBody, idea, ...meta } = input
+      await atomicWrite(candidate, stringifyDoc({ ...meta, ...idea }, notesBody), null)
+      if (current) return { ok: false, conflict: true, current, candidate }
+      throw new Error('论文已删除或改名，候选稿保存在 ' + candidate)
     }
     await writeNote(ctx, current, input)
     const paper = await findPaper(ctx, input.id)
@@ -282,6 +288,12 @@ export function patchPaper(ctx: PaperCtx, paperId: string, patch: PaperPatch): P
       tags: Array.isArray(patch.tags) ? asStringArray(patch.tags) : current.tags,
       idea: { ...current.idea, ...(patch.idea ?? {}) },
       notesBody: typeof patch.notesBody === 'string' ? patch.notesBody : current.notesBody
+    }
+    for (const field of Object.keys(patch.expectedIdea ?? {}) as (keyof PaperIdeaFields)[]) {
+      if ((current.idea[field] ?? '') === patch.expectedIdea?.[field]) continue
+      const candidate = await resolveInside(ctx.vaultPath, join('.ideas-conflicts', 'papers', randomUUID() + '.md'))
+      await atomicWrite(candidate, stringifyDoc({ id: paperId, ...patch.idea }, ''), null)
+      throw new Error('此字段已在外部修改，候选稿保存在 ' + candidate)
     }
     await writeNote(ctx, current, input)
     const paper = await findPaper(ctx, paperId)
@@ -381,6 +393,77 @@ export function importArxiv(ctx: PaperCtx, raw: string): Promise<ImportPaperResu
     const paper = await findPaper(ctx, meta.id)
     if (!paper) throw new Error('导入后未能读取论文笔记')
     return { paper, existed: false }
+  })
+}
+
+export interface UpsertPaperInput {
+  id?: string
+  arxiv?: string
+  title?: string
+  titleZh?: string
+  authors?: string[]
+  venue?: string
+  year?: string
+  tags?: string[]
+  idea?: Partial<PaperIdeaFields>
+  notesBody?: string
+}
+
+/** Import from arXiv (when given) or create/update a local paper note without overwriting untouched fields. */
+export function upsertPaper(ctx: PaperCtx, input: UpsertPaperInput): Promise<ImportPaperResult> {
+  return withLock('papers', async () => {
+    const arxivId = input.arxiv ? parseArxivId(input.arxiv) : null
+    if (input.arxiv && !arxivId) throw new Error('请输入有效的 arXiv 编号或链接（例如 2310.06825 或 hep-th/9901001）')
+    const id = arxivId || (input.id ? safeFileId(input.id.trim()) : '')
+    if (!id) throw new Error('请指定 --arxiv 或 --id')
+
+    const papers = await listPapers(ctx)
+    const current = papers.find((p) => p.id === id || (arxivId ? p.arxiv === arxivId : false))
+
+    let meta: ArxivMeta | null = null
+    if (!current && arxivId) {
+      try {
+        meta = await fetchArxivMetadata(arxivId, ctx.fetch)
+      } catch (err) {
+        if (!input.title?.trim()) throw err
+      }
+    }
+
+    const title = input.title?.trim() || current?.title || meta?.title || ''
+    if (!title) throw new Error('缺少论文标题，请提供 --title 或可联网获取的 --arxiv')
+
+    const idea: PaperIdeaFields = {
+      coreProblem: input.idea?.coreProblem !== undefined ? input.idea.coreProblem : current?.idea.coreProblem ?? '',
+      keyMechanism: input.idea?.keyMechanism !== undefined ? input.idea.keyMechanism : current?.idea.keyMechanism ?? '',
+      limitations: input.idea?.limitations !== undefined ? input.idea.limitations : current?.idea.limitations ?? '',
+      reusableComponents: input.idea?.reusableComponents !== undefined ? input.idea.reusableComponents : current?.idea.reusableComponents ?? ''
+    }
+
+    const notesBody =
+      input.notesBody !== undefined
+        ? input.notesBody
+        : current
+          ? current.notesBody
+          : meta?.abstract
+            ? `## Abstract\n${meta.abstract}`
+            : ''
+
+    await writeNote(ctx, current, {
+      id: current?.id || id,
+      title,
+      titleZh: input.titleZh?.trim() || current?.titleZh,
+      authors: input.authors?.length ? input.authors : current?.authors ?? meta?.authors ?? [],
+      venue: input.venue?.trim() || current?.venue,
+      year: input.year?.trim() || current?.year || meta?.year,
+      arxiv: arxivId || current?.arxiv,
+      tags: input.tags?.length ? input.tags : current?.tags ?? [],
+      idea,
+      notesBody
+    })
+
+    const paper = await findPaper(ctx, current?.id || id)
+    if (!paper) throw new Error('保存后未能读取论文笔记')
+    return { paper, existed: Boolean(current) }
   })
 }
 

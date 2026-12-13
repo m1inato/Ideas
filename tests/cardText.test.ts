@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { stripInline, summarizeForCard } from '../src/renderer/src/lib/cardText'
+import { cardPreview, stripInline, summarizeForCard } from '../src/renderer/src/lib/cardText'
+import type { ResearchNode } from '../src/shared/types'
 
 describe('card text summary', () => {
   it('keeps structure, drops images and code', () => {
@@ -43,5 +44,26 @@ describe('card text summary', () => {
 
   it('strips inline markdown', () => {
     expect(stripInline('*a* and **b** ~~c~~ <i>d</i>')).toBe('a and b c d')
+  })
+
+  it('shows exact user summary on Work cards without injecting uneditable prefixes', () => {
+    const work: ResearchNode = {
+      id: 'n04',
+      projectId: 'p1',
+      title: '试验 A',
+      type: 'experiment',
+      status: 'active',
+      parents: ['n01'],
+      papers: [],
+      metrics: [],
+      media: [],
+      body: '详细实验方案',
+      filePath: '/tmp/n04.md',
+      rev: '1',
+      createdAt: '2026-12-13',
+      updatedAt: '2026-12-13',
+      extra: { ideasWork: true, summary: 'PushT 六组配对验证' }
+    }
+    expect(cardPreview(work)).toBe('PushT 六组配对验证')
   })
 })

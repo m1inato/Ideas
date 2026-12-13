@@ -1,17 +1,26 @@
-import matter from 'gray-matter'
+import { parseDocument, stringify, isMap } from 'yaml'
+import { isDeepStrictEqual } from 'node:util'
 
 export interface ParsedDoc {
   data: Record<string, unknown>
   body: string
 }
 
-/**
- * Parse a Markdown file with YAML frontmatter.
- * Passing an options object keeps gray-matter from caching every file content it ever saw.
- */
+// Only a delimited YAML mapping is metadata. A Markdown rule or an embedded
+// language directive must never cause arbitrary evaluation or eat prose.
+const header = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m
+function split(raw: string) {
+  const m = header.exec(raw)
+  if (!m || m.index !== 0) return null
+  const doc = parseDocument(m[1], { merge: true })
+  if (doc.errors.length) throw doc.errors[0]
+  if (doc.contents && !isMap(doc.contents)) return null
+  return { doc, prefix: m[0], body: raw.slice(m[0].length) }
+}
+
 export function parseDoc(raw: string): ParsedDoc {
-  const parsed = matter(raw, { excerpt: false })
-  return { data: { ...(parsed.data as Record<string, unknown>) }, body: parsed.content.trim() }
+  const parsed = split(raw)
+  return parsed ? { data: parsed.doc.toJS() ?? {}, body: parsed.body } : { data: {}, body: raw }
 }
 
 function stripUndefined(value: unknown): unknown {
@@ -27,9 +36,27 @@ function stripUndefined(value: unknown): unknown {
 }
 
 export function stringifyDoc(data: Record<string, unknown>, body: string): string {
-  const text = body.trim()
-  // lineWidth -1: long values (failure reasons, paths) stay on one line instead of being folded
-  return matter.stringify(text ? `${text}\n` : '', stripUndefined(data) as Record<string, unknown>, { lineWidth: -1 } as never)
+  return '---\n' + stringify(stripUndefined(data), { lineWidth: 0 }) + '---\n' + body
+}
+
+// Preserve the original bytes for body edits, including plain Markdown. When
+// fields change, edit only those keys in the YAML tree, retaining comments.
+export function editDoc(raw: string, fields: Record<string, unknown>, body: string): string {
+  const old = split(raw)
+  if (!old) return Object.keys(fields).length || split(body) ? stringifyDoc(fields, body) : body
+  const { doc, prefix } = old
+  let changed = false
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === undefined) changed = doc.delete(k) || changed
+    else if (!isDeepStrictEqual(doc.toJS()?.[k], v)) {
+      doc.set(k, stripUndefined(v))
+      changed = true
+    }
+  }
+  const eol = prefix.includes('\r\n') ? '\r\n' : '\n'
+  const head = changed ? (prefix.startsWith('\uFEFF') ? '\uFEFF' : '') +
+    '---' + eol + doc.toString({ lineWidth: 0 }).replace(/\n/g, eol) + '---' + eol : prefix
+  return head + (body && !head.endsWith('\n') ? eol : '') + body
 }
 
 /**

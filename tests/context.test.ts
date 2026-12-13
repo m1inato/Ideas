@@ -27,6 +27,25 @@ describe('copy branch context to an LLM', () => {
     expect(tokens).toBeGreaterThan(200)
   })
 
+  it('keeps paused branches and related work distinct from abandoned decisions in copies and handoffs', async () => {
+    const ctx = makeCtx(join(tempDir(), 'vault'))
+    await ensureVault(ctx)
+    const p = (await loadProject(ctx, 'vla-action-head'))!
+    const work = p.nodes.find((n) => n.id === 'n02-flow-matching')!
+    work.status = 'paused'
+    work.failureReason = '等待传感器'
+    p.nodes.push({ ...work, id: 'local', parents: ['n03-chunk-tactile'], failureReason: '等待校准' })
+    for (const snapshot of [[], ['n03-chunk-tactile']]) {
+      const { markdown } = compileBranchContext(p, 'n04-sim2real', [], snapshot)
+      expect(markdown).toContain('[Idea / 有希望]')
+      expect(markdown).toContain('[讨论] Sim2Real')
+      expect(markdown).not.toContain('已尝试但放弃的分支')
+      for (const reason of ['等待传感器', '等待校准']) {
+        expect(markdown.split('暂停原因：' + reason)).toHaveLength(2)
+      }
+    }
+  })
+
   it('estimates CJK text at roughly one token per character', () => {
     expect(estimateTokens('触觉条件编码')).toBe(5)
     expect(estimateTokens('a'.repeat(36))).toBe(10)

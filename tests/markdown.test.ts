@@ -29,6 +29,13 @@ describe('markdown rendering', () => {
     expect(renderMarkdown('$x^2$')).toContain('katex')
   })
 
+  it('wraps GFM tables in a scrollable container and preserves column alignment', () => {
+    const html = renderMarkdown('| 指标 | 数值 |\n|---|---:|\n| AUC | 0.442 |')
+    expect(html).toContain('<div class="md-table-wrap"><table>')
+    expect(html).toContain('text-align:right')
+    expect(html).toContain('0.442')
+  })
+
   it('resolves relative paths', () => {
     expect(resolvePosixPath('/a/b', '../c/d.md')).toBe('/a/c/d.md')
     expect(resolvePosixPath('/a/b', './e.png#x')).toBe('/a/b/e.png')

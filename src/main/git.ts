@@ -347,7 +347,7 @@ export async function commitChanges(
   const msg = String(message ?? '').trim() || `Snapshot ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`
   try {
     if (files === 'all') {
-      await runGit(repoPath, ['add', '-A'])
+      await runGit(repoPath, ['add', '-A', '--', '.', ':(exclude).ideas-conflicts/**', ':(exclude).ideas-write.lock/**'])
       const status = (await runGit(repoPath, ['status', '--porcelain=v1'])).trim()
       if (!status) return { committed: false, output: '没有需要提交的变更' }
       return { committed: true, output: (await runGit(repoPath, ['commit', '-m', msg])).trim() }
@@ -402,10 +402,10 @@ export async function checkoutBranch(repoPath: string, branch: string): Promise<
   }
 }
 
-export async function writeRepoFile(repoPath: string, filePath: string, content: string): Promise<void> {
+export async function writeRepoFile(repoPath: string, filePath: string, content: string, expected?: string): Promise<void> {
   if (typeof content !== 'string') throw new Error('非法文件内容')
   const abs = await resolveInside(repoPath, filePath)
-  await atomicWrite(abs, content)
+  await atomicWrite(abs, content, expected)
 }
 
 /** Tracked + untracked-but-not-ignored files (respects .gitignore), cached briefly. */

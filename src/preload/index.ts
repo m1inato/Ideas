@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AppSettings,
   BranchContext,
@@ -29,6 +29,7 @@ import type {
   SaveNodeResult,
   SavePaperIdeaInput,
   SavePaperResult,
+  StylePreset,
   ThemeMode
 } from '../shared/types'
 
@@ -36,14 +37,20 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> => ipcRender
 
 const themeArg = process.argv.find((a) => a.startsWith('--ideas-theme='))
 const initialTheme = (themeArg ? themeArg.slice('--ideas-theme='.length) : 'dark') as 'dark' | 'light' | 'sepia'
+const styleArg = process.argv.find((a) => a.startsWith('--ideas-style='))
+const initialStyle = (styleArg ? styleArg.slice('--ideas-style='.length) : 'classic') as StylePreset
 
 export const ideasApi = {
-  /** Theme resolved by the main process before the first paint (no dark flash for light users) */
+  /** Theme & visual style resolved by the main process before the first paint (no flash) */
   initialTheme,
+  initialStyle,
+
+  agentPaths: () => invoke<{ cli: string; skill: string }>('agent:paths'),
 
   // Settings
   getSettings: () => invoke<AppSettings>('settings:get'),
   setTheme: (theme: ThemeMode) => invoke<AppSettings>('settings:setTheme', theme),
+  setStyle: (style: StylePreset) => invoke<AppSettings>('settings:setStyle', style),
   setShowCardMedia: (value: boolean) => invoke<AppSettings>('settings:setShowCardMedia', value),
   pickVault: () => invoke<AppSettings | null>('settings:pickVault'),
   pickShiori: () => invoke<AppSettings | null>('settings:pickShiori'),
@@ -58,12 +65,20 @@ export const ideasApi = {
   openInVSCode: (absPath: string) => invoke<boolean>('shell:openInVSCode', absPath),
   copyText: (text: string) => invoke<boolean>('clipboard:write', text),
   readClipboard: () => invoke<string>('clipboard:read'),
+  nativeEdit: (action: 'undo' | 'redo') => invoke<void>('edit:native', action),
+  onEditAction: (cb: (action: 'undo' | 'redo') => void): (() => void) => {
+    const handler = (_e: unknown, action: 'undo' | 'redo'): void => cb(action)
+    ipcRenderer.on('app:editAction', handler)
+    return () => {
+      ipcRenderer.removeListener('app:editAction', handler)
+    }
+  },
 
   // Papers
   listPapers: () => invoke<PaperRecord[]>('papers:list'),
   getPaperSummary: (paperId: string) => invoke<string | null>('papers:getSummary', paperId),
-  savePaper: (input: SavePaperIdeaInput, baseRev: string, force = false) =>
-    invoke<SavePaperResult>('papers:save', input, baseRev, force),
+  savePaper: (input: SavePaperIdeaInput, baseRev: string) =>
+    invoke<SavePaperResult>('papers:save', input, baseRev),
   patchPaper: (paperId: string, patch: PaperPatch) => invoke<PaperRecord>('papers:patch', paperId, patch),
   importArxiv: (raw: string) => invoke<ImportPaperResult>('papers:importArxiv', raw),
   importPdf: (bytes: Uint8Array, fileName: string) => invoke<ImportPaperResult>('papers:importPdf', bytes, fileName),
@@ -86,11 +101,14 @@ export const ideasApi = {
   pickMediaAsset: (projectId: string) => invoke<MediaAttachment | null>('projects:pickMedia', projectId),
 
   // Nodes & canvas (all return the ChangeRecord used for undo / redo)
+  importIdea: (project: string, file: File, position: CreateNodeInput['position']) =>
+    invoke<CreateNodeResult & { existed: boolean }>('nodes:import', project, webUtils.getPathForFile(file), position),
   createNode: (input: CreateNodeInput) => invoke<CreateNodeResult>('nodes:create', input),
   patchNode: (projectId: string, nodeId: string, patch: NodePatch, label?: string) =>
     invoke<MutationResult>('nodes:patch', projectId, nodeId, patch, label),
-  saveNode: (projectId: string, node: ResearchNode, baseRev: string, force = false) =>
-    invoke<SaveNodeResult>('nodes:save', projectId, node, baseRev, force),
+  preserveDraft: (node: ResearchNode, expect: string) => invoke<string>('nodes:draft', node, expect),
+  saveNode: (projectId: string, node: ResearchNode, baseRev: string) =>
+    invoke<SaveNodeResult>('nodes:save', projectId, node, baseRev),
   compileBranchContext: (projectId: string, nodeId: string) => invoke<BranchContext>('nodes:compileContext', projectId, nodeId),
   updateCanvas: (projectId: string, patch: CanvasPatch, label?: string) =>
     invoke<MutationResult>('canvas:update', projectId, patch, label),
@@ -109,7 +127,7 @@ export const ideasApi = {
     invoke<{ committed: boolean; output: string }>('git:commit', ref, message, files),
   gitCreateBranch: (ref: RepoRef, name: string, startPoint?: string) => invoke<string>('git:createBranch', ref, name, startPoint),
   gitCheckout: (ref: RepoRef, branch: string) => invoke<string>('git:checkout', ref, branch),
-  gitWriteFile: (ref: RepoRef, relPath: string, content: string) => invoke<boolean>('git:writeFile', ref, relPath, content),
+  gitWriteFile: (ref: RepoRef, relPath: string, content: string, original: string) => invoke<boolean>('git:writeFile', ref, relPath, content, original),
 
   // Files in a project's bound folder
   listDir: (projectId: string, relDir = '') => invoke<ListDirResult>('fs:listDir', projectId, relDir),

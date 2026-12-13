@@ -1,3 +1,4 @@
+import { imagePaths } from '../../../shared/research'
 import type { ResearchNode } from '../../../shared/types'
 
 export interface CardMediaItem {
@@ -32,7 +33,12 @@ export function cardMediaItems(node: ResearchNode, projectDir: string): CardMedi
   for (const m of node.media) {
     if (m.kind === 'image' || m.kind === 'video') push(m.path, m.kind, m.label || m.path.split('/').pop() || '')
   }
-  for (const match of node.body.matchAll(IMG_RE)) push(match[2], 'image', match[1] || match[2].split('/').pop() || '')
+  const assets = imagePaths(node)
+  for (const match of node.body.matchAll(IMG_RE)) {
+    let path = match[2]
+    try { path = decodeURIComponent(path) } catch { /* keep spelling */ }
+    push(Object.hasOwn(assets, path) && typeof assets[path] === 'string' ? assets[path] : match[2], 'image', match[1] || path.split('/').pop() || '')
+  }
   return items
 }
 

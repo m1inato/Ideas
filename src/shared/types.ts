@@ -1,5 +1,7 @@
 export type ThemeMode = 'system' | 'light' | 'dark' | 'sepia'
 
+export type StylePreset = 'classic' | 'journal' | 'archive1999'
+
 export type MainViewMode = 'papers' | 'canvas'
 
 export interface CanvasSection {
@@ -20,6 +22,7 @@ export interface AppSettings {
   vaultPath: string
   shioriPath: string
   theme: ThemeMode
+  style: StylePreset
   /** Show image / video thumbnails on canvas cards (otherwise only an attachment count) */
   showCardMedia: boolean
 }
@@ -80,6 +83,8 @@ export interface ResearchNode {
   type: NodeType
   status: NodeStatus
   parents: string[]
+  /** Work nodes whose results/findings triggered this Idea revision (rendered as dashed arrows, kept separate from solid `parents`) */
+  triggeredBy?: string[]
   papers: string[]
   gitBranch?: string
   gitCommit?: string
@@ -90,6 +95,8 @@ export interface ResearchNode {
   filePath: string
   createdAt: string
   updatedAt: string
+  /** Legacy creation stamp if explicitly recorded (never the mtime fallback). */
+  authoredAt?: string
   /** Content hash of the .md file this node was read from — used for conflict detection */
   rev: string
   /** Frontmatter keys Ideas does not know about (round-tripped untouched) */
@@ -222,14 +229,23 @@ export interface GitCommitDetail {
 export type RepoRef = { kind: 'vault' } | { kind: 'code'; projectId: string }
 
 export interface CreateNodeInput {
+  failureReason?: string
+  deriveFrom?: string
+  sourcePath?: string
+  sourceAssets?: Record<string, string>
+  unresolved?: string[]
+  summary?: string
+  result?: string
   projectId: string
   title: string
   type: NodeType
   status?: NodeStatus
   parents?: string[]
+  triggeredBy?: string[]
   papers?: string[]
   gitBranch?: string
   gitCommit?: string
+  metrics?: MetricEntry[]
   body?: string
   media?: MediaAttachment[]
   position?: CanvasNodePosition
@@ -249,9 +265,15 @@ export interface NodeFieldsPatch {
 }
 
 export interface NodePatch {
+  expect?: string
+  review?: string[]
+  summary?: string
+  result?: string | null
   set?: NodeFieldsPatch
   addParents?: string[]
   removeParents?: string[]
+  addTriggers?: string[]
+  removeTriggers?: string[]
   addPapers?: string[]
   removePapers?: string[]
 }
@@ -304,7 +326,7 @@ export interface RevertResult {
 
 export type SaveNodeResult =
   | ({ ok: true } & MutationResult)
-  | { ok: false; conflict: true; current: ResearchNode }
+  | { ok: false; conflict: true; current: ResearchNode; candidate?: string }
 
 export interface SavePaperIdeaInput {
   id: string
@@ -320,6 +342,7 @@ export interface SavePaperIdeaInput {
 }
 
 export interface PaperPatch {
+  expectedIdea?: Partial<PaperIdeaFields>
   idea?: Partial<PaperIdeaFields>
   tags?: string[]
   notesBody?: string
@@ -327,7 +350,7 @@ export interface PaperPatch {
 
 export type SavePaperResult =
   | { ok: true; paper: PaperRecord }
-  | { ok: false; conflict: true; current: PaperRecord }
+  | { ok: false; conflict: true; current: PaperRecord; candidate: string }
 
 export interface ImportPaperResult {
   paper: PaperRecord
@@ -337,6 +360,8 @@ export interface ImportPaperResult {
 
 export interface BranchContext {
   markdown: string
+  related?: string
+  pending?: string[]
   tokens: number
 }
 

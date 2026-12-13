@@ -61,7 +61,7 @@ export function buildSearchDocs(projects: ProjectRecord[], papers: PaperRecord[]
         id: `node:${p.id}:${n.id}`,
         kind: 'node',
         title: n.title,
-        text: [n.body, n.failureReason ?? '', n.metrics.map((m) => `${m.key} ${m.value}`).join(' ')].join('\n'),
+        text: [n.extra?.summary ?? '', n.extra?.result ?? '', n.body, n.failureReason ?? '', n.metrics.map((m) => `${m.key} ${m.value}`).join(' ')].join('\n'),
         subtitle: p.title,
         projectId: p.id,
         targetId: n.id

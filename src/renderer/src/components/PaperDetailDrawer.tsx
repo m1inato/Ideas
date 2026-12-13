@@ -7,17 +7,17 @@ import { renderMarkdown } from '../lib/markdown'
 interface PaperDetailDrawerProps {
   paper: PaperRecord
   vaultPapersDir: string
-  onSave: (input: SavePaperIdeaInput, baseRev: string, force: boolean) => Promise<SavePaperResult | null>
+  onSave: (input: SavePaperIdeaInput, baseRev: string) => Promise<SavePaperResult | null>
   onTurnIntoProject?: (paper: PaperRecord) => void
   onClose: () => void
   onToast: (msg: string) => void
 }
 
 const IDEA_FIELDS: { key: keyof PaperIdeaFields; label: string; placeholder: string }[] = [
-  { key: 'coreProblem', label: 'Core Problem / 解决什么问题', placeholder: '论文针对的核心问题、场景或瓶颈...' },
-  { key: 'keyMechanism', label: 'Core Idea / 核心思路', placeholder: '核心方法、架构或机制改动...' },
-  { key: 'limitations', label: 'Limitations / Gap（局限与切入点）', placeholder: '方法假设、失效场景或未解决的问题...' },
-  { key: 'reusableComponents', label: 'Reusable / 可复用模块', placeholder: '可以直接拿来用的模块、数据、训练技巧...' }
+  { key: 'coreProblem', label: '研究问题', placeholder: '论文针对的核心问题、场景或瓶颈...' },
+  { key: 'keyMechanism', label: '方法', placeholder: '核心方法、架构或机制改动...' },
+  { key: 'limitations', label: '局限', placeholder: '方法假设、失效场景或未解决的问题...' },
+  { key: 'reusableComponents', label: '可复用模块', placeholder: '可以直接拿来用的模块、数据、训练技巧...' }
 ]
 
 const tagsToText = (tags: string[]): string => tags.join(', ')
@@ -43,10 +43,17 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
   const [summary, setSummary] = useState<string | null | undefined>(undefined)
 
   const baseRevRef = useRef(paper.rev)
+  const editVersion = useRef(0)
+  const savedPaper = useRef(paper)
+  const markDirty = () => {
+    editVersion.current++
+    setDirty(true)
+  }
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
 
   const resetFrom = (p: PaperRecord): void => {
+    savedPaper.current = p
     setIdeaDraft({ ...p.idea })
     setNotesDraft(p.notesBody || '')
     setTagsDraft(tagsToText(p.tags))
@@ -62,7 +69,7 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
   }, [paper.id])
 
   useEffect(() => {
-    if (paper.rev === baseRevRef.current) return
+    if (paper.rev === baseRevRef.current) { savedPaper.current = paper; return }
     if (!dirtyRef.current) resetFrom(paper)
     else setConflict(paper)
   }, [paper])
@@ -93,19 +100,30 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
     notesBody: notesDraft
   })
 
-  const commitSave = async (force = false): Promise<boolean> => {
+  const commitSave = async (closeOnConflict = false): Promise<boolean> => {
+    if (saving) return false
+    const submitted = editVersion.current
     setSaving(true)
     try {
-      const res = await onSave(buildInput(), baseRevRef.current, force)
+      const res = await onSave(buildInput(), baseRevRef.current)
       if (!res) return false
       if (!res.ok) {
-        setConflict(res.current)
-        onToast('这篇论文笔记已在外部被修改，未保存——请选择保留哪个版本')
+        onToast('论文笔记已变化。候选稿保存在 ' + res.candidate)
+        if (submitted !== editVersion.current) {
+          setConflict(res.current)
+          return false
+        }
+        resetFrom(res.current)
+        if (closeOnConflict) onClose()
+        else await window.ideas.showInFolder(res.candidate).catch(() => undefined)
         return false
       }
+      savedPaper.current = res.paper
       baseRevRef.current = res.paper.rev
+      setConflict((prev) => prev?.rev === res.paper.rev ? null : prev)
+      if (submitted !== editVersion.current) return false
+      dirtyRef.current = false
       setDirty(false)
-      setConflict(null)
       return true
     } finally {
       setSaving(false)
@@ -113,19 +131,7 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
   }
 
   const requestClose = async (): Promise<void> => {
-    if (conflict) {
-      const choice = await window.ideas.confirm({
-        type: 'warning',
-        message: '论文笔记在外部被修改过，要保留哪个版本？',
-        buttons: ['用我的版本覆盖', '放弃我的修改', '取消'],
-        defaultId: 2,
-        cancelId: 2
-      })
-      if (choice === 0 && (await commitSave(true))) onClose()
-      else if (choice === 1) onClose()
-      return
-    }
-    if (dirtyRef.current && !(await commitSave(false))) return
+    if (saving || (dirtyRef.current && !(await commitSave(true)))) return
     onClose()
   }
 
@@ -134,10 +140,11 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing) return
       if (e.key === 'Escape') {
         e.preventDefault()
         void latestRef.current.requestClose()
-      } else if (e.metaKey && e.key.toLowerCase() === 's') {
+      } else if (e.metaKey && !e.altKey && !e.ctrlKey && e.code === 'KeyS') {
         e.preventDefault()
         if (dirtyRef.current && !latestRef.current.saving) {
           void latestRef.current.commitSave(false).then((ok) => ok && latestRef.current.onToast('论文笔记已保存'))
@@ -158,7 +165,7 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
           <div className="min-w-0" style={{ flex: 1 }}>
             <div className="m-row-sub">{meta}</div>
             <h2 style={{ margin: '6px 0 2px', fontSize: 16.5, lineHeight: 1.4 }}>{paper.titleZh || paper.title}</h2>
-            {paper.titleZh && <div className="muted-text">{paper.title}</div>}
+            {paper.titleZh && paper.titleZh !== paper.title && <div className="muted-text">{paper.title}</div>}
             {paper.authors.length > 0 && (
               <div className="muted-text paper-authors" title={paper.authors.join(', ')}>
                 {paper.authors.slice(0, 6).join(', ')}
@@ -185,9 +192,9 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
             <button
               className="btn btn-primary btn-xs"
               onClick={async () => {
-                if (dirtyRef.current && !(await commitSave(false))) return
+                if (saving || (dirtyRef.current && !(await commitSave(false)))) return
                 onClose()
-                onTurnIntoProject(paper)
+                onTurnIntoProject(savedPaper.current)
               }}
             >
               <BookOpen size={12} /> 立项进画布
@@ -237,12 +244,9 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
         {conflict && (
           <div className="conflict-banner">
             <AlertTriangle size={13} />
-            <span>这篇笔记刚在外部被修改，你的改动尚未保存。</span>
-            <button className="btn btn-ghost btn-xs" onClick={() => conflict && resetFrom(conflict)}>
-              载入外部版本
-            </button>
-            <button className="btn btn-secondary btn-xs" onClick={() => void commitSave(true)}>
-              用我的版本覆盖
+            <span>论文笔记有新稿，关闭时另存你的候选稿。</span>
+            <button className="btn btn-secondary btn-xs" onClick={() => void commitSave()}>
+              定位候选稿，载入新稿
             </button>
           </div>
         )}
@@ -255,26 +259,26 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
                   <label>{f.label}</label>
                   <textarea
                     rows={f.key === 'keyMechanism' || f.key === 'limitations' ? 3 : 2}
-                    placeholder={f.placeholder}
+                    title={f.placeholder}
                     value={ideaDraft[f.key]}
                     onChange={(e) => {
                       const v = e.target.value
                       setIdeaDraft((prev) => ({ ...prev, [f.key]: v }))
-                      setDirty(true)
+                      markDirty()
                     }}
                   />
                 </div>
               ))}
 
               <div className="field-group">
-                <label>标签（逗号分隔）</label>
+                <label>标签</label>
                 <input
                   type="text"
                   value={tagsDraft}
-                  placeholder="VLA, Diffusion Policy, Tactile"
+                  title="逗号分隔"
                   onChange={(e) => {
                     setTagsDraft(e.target.value)
-                    setDirty(true)
+                    markDirty()
                   }}
                 />
               </div>
@@ -295,11 +299,11 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
                 ) : (
                   <textarea
                     rows={10}
-                    placeholder="记录细节推导、可复用模块或和 Agent 的讨论..."
+                    aria-label="论文笔记"
                     value={notesDraft}
                     onChange={(e) => {
                       setNotesDraft(e.target.value)
-                      setDirty(true)
+                      markDirty()
                     }}
                   />
                 )}
@@ -326,15 +330,15 @@ export const PaperDetailDrawer: React.FC<PaperDetailDrawerProps> = ({
           )}
         </div>
 
-        {tab === 'notes' && (
+        {tab === 'notes' && dirty && (
           <div className="zen-editor-footer">
-            <span className="muted-text">{dirty ? '有未保存更改 (⌘S)' : '已同步到本地 Markdown'}</span>
+
             <button
               className="btn btn-primary btn-xs"
-              disabled={!dirty || saving}
+              title="保存 (⌘S)" disabled={saving}
               onClick={() => void commitSave(false).then((ok) => ok && onToast('论文笔记已保存'))}
             >
-              <Check size={12} /> {saving ? '保存中...' : '保存'}
+              <Check size={12} />
             </button>
           </div>
         )}

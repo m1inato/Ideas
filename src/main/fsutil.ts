@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export type TrashFn = (absPath: string) => Promise<void>
@@ -38,20 +38,39 @@ export async function isOwnWrite(absPath: string): Promise<boolean> {
   }
 }
 
-/** Write via temp file + rename so readers (VS Code, agents, git) never see a half-written file. */
-export async function atomicWrite(absPath: string, data: string | Uint8Array): Promise<string> {
+export class ChangedOnDisk extends Error {
+  constructor(readonly path: string, readonly rev: string | null) {
+    super('文件已变化，请重读后合并：' + path)
+  }
+}
+
+export async function verifyRevision(path: string, expected: string | null): Promise<void> {
+  const current = await readFile(path).then(hashContent, (err) => {
+    if (err.code === 'ENOENT') return null
+    throw err
+  })
+  if (current !== expected) throw new ChangedOnDisk(path, current)
+}
+
+/** Publish complete bytes only. A null precondition means create exclusively. */
+export async function atomicWrite(absPath: string, data: string | Uint8Array, expected?: string | null): Promise<string> {
   const dir = dirname(absPath)
   await mkdir(dir, { recursive: true })
   const tmp = join(dir, `.${basename(absPath)}.${randomBytes(4).toString('hex')}.tmp`)
   const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data
   const hash = hashContent(bytes)
-  await writeFile(tmp, bytes)
-  remember(absPath, hash)
+  await writeFile(tmp, bytes, { flag: 'wx' })
   try {
-    await rename(tmp, absPath)
-  } catch (err) {
+    if (expected === null) {
+      // Atomic exclusive creation, even against a writer outside Ideas.
+      await link(tmp, absPath)
+    } else {
+      if (expected !== undefined) await verifyRevision(absPath, expected)
+      await rename(tmp, absPath)
+    }
+    remember(absPath, hash)
+  } finally {
     await rm(tmp, { force: true })
-    throw err
   }
   return hash
 }

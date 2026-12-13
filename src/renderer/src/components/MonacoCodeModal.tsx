@@ -80,7 +80,13 @@ export default function MonacoCodeModal({
       setDirty(true)
     })
     editor.focus()
+    const onMonacoEdit = (ev: Event): void => {
+      const action = (ev as CustomEvent<'undo' | 'redo'>).detail
+      editor.trigger('keyboard', action, null)
+    }
+    window.addEventListener('ideas:monaco-edit', onMonacoEdit)
     return () => {
+      window.removeEventListener('ideas:monaco-edit', onMonacoEdit)
       sub.dispose()
       editor.dispose()
       model.dispose()
@@ -138,7 +144,7 @@ export default function MonacoCodeModal({
       if (e.key === 'Escape') {
         e.preventDefault()
         void latestRef.current.requestClose()
-      } else if (e.metaKey && e.key.toLowerCase() === 's') {
+      } else if (e.metaKey && !e.altKey && !e.ctrlKey && e.code === 'KeyS') {
         e.preventDefault()
         if (dirtyRef.current && !latestRef.current.saving) void latestRef.current.handleSave()
       }

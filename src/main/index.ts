@@ -8,11 +8,13 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  Menu,
   nativeTheme,
   net,
   session,
   shell,
   type IpcMainInvokeEvent,
+  type MenuItemConstructorOptions,
   type WebContents
 } from 'electron'
 import type {
@@ -30,12 +32,15 @@ import type {
   RepoRef,
   ResearchNode,
   SavePaperIdeaInput,
+  StylePreset,
   ThemeMode
 } from '../shared/types'
+import { importIdea } from './imports'
 import { compileBranchContext } from './context'
 import { registerFileProtocol, registerFileSchemePrivileges } from './fileProtocol'
 import { listDirectory, readLocalTextFile, searchFiles, writeLocalTextFile } from './fsTree'
-import { insideAnyRoot } from './fsutil'
+import { randomUUID } from 'node:crypto'
+import { ChangedOnDisk, atomicWrite, resolveInside, hashContent, insideAnyRoot } from './fsutil'
 import {
   checkoutBranch,
   commitChanges,
@@ -67,6 +72,8 @@ import {
   listProjects,
   loadProject,
   patchNode,
+  preserveDraft,
+  withVaultLock,
   revertChange,
   saveNode,
   saveProjectAsset,
@@ -88,7 +95,8 @@ let stopWatching: (() => void) | null = null
 /* ------------------------------------------------------------------ */
 
 function vaultCtx(): VaultCtx {
-  return { vaultPath: loadSettings().vaultPath, trash: (p) => shell.trashItem(p), isRepoTrusted }
+  return { vaultPath: loadSettings().vaultPath,
+    paperExists: async (id) => (await listPapers(paperCtx())).some((p) => p.id === id), trash: (p) => shell.trashItem(p), isRepoTrusted }
 }
 
 function paperCtx(): PaperCtx {
@@ -107,8 +115,18 @@ function resolvedTheme(theme: ThemeMode): 'dark' | 'light' | 'sepia' {
   return theme
 }
 
-function windowBg(theme: ThemeMode): string {
+function windowBg(theme: ThemeMode, style: StylePreset = 'classic'): string {
   const t = resolvedTheme(theme)
+  if (style === 'archive1999') {
+    if (t === 'dark') return '#091719'
+    if (t === 'sepia') return '#eee5d3'
+    return '#f8f7f2'
+  }
+  if (style === 'journal') {
+    if (t === 'dark') return '#181715'
+    if (t === 'sepia') return '#f3ece0'
+    return '#f8f6f1'
+  }
   if (t === 'sepia') return '#f6f1e7'
   return t === 'dark' ? '#131315' : '#fcfdfe'
 }
@@ -248,7 +266,7 @@ function createWindow(): void {
     title: 'Ideas',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 13 },
-    backgroundColor: windowBg(settings.theme),
+    backgroundColor: windowBg(settings.theme, settings.style),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -257,7 +275,7 @@ function createWindow(): void {
       nodeIntegration: false,
       webSecurity: true,
       spellcheck: false,
-      additionalArguments: [`--ideas-theme=${resolvedTheme(settings.theme)}`]
+      additionalArguments: [`--ideas-theme=${resolvedTheme(settings.theme)}`, `--ideas-style=${settings.style}`]
     }
   })
   mainWindow.once('ready-to-show', () => mainWindow?.show())
@@ -282,12 +300,84 @@ async function pickFolder(title: string, defaultPath?: string): Promise<string |
   return res.canceled ? null : (res.filePaths[0] ?? null)
 }
 
+function installAppMenu(): void {
+  const sendEdit = (action: 'undo' | 'redo', bw?: Electron.BaseWindow): void => {
+    const win = bw instanceof BrowserWindow ? bw : BrowserWindow.getFocusedWindow() ?? mainWindow
+    if (win && !win.isDestroyed()) win.webContents.send('app:editAction', action)
+  }
+  const template: MenuItemConstructorOptions[] = [
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' as const },
+              { type: 'separator' as const },
+              { role: 'services' as const },
+              { type: 'separator' as const },
+              { role: 'hide' as const },
+              { role: 'hideOthers' as const },
+              { role: 'unhide' as const },
+              { type: 'separator' as const },
+              { role: 'quit' as const }
+            ]
+          }
+        ]
+      : []),
+    {
+      label: '文件',
+      submenu: [{ role: 'close' }]
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { label: '撤销', accelerator: 'CmdOrCtrl+Z', click: (_item, bw) => sendEdit('undo', bw) },
+        { label: '重做', accelerator: 'Shift+CmdOrCtrl+Z', click: (_item, bw) => sendEdit('redo', bw) },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' }
+      ]
+    },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
+    },
+    {
+      label: '窗口',
+      submenu: [{ role: 'minimize' }, { role: 'zoom' }, ...(process.platform === 'darwin' ? [{ type: 'separator' as const }, { role: 'front' as const }] : [])]
+    }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
 function registerIpc(): void {
+  // Native text undo/redo delegated back by the renderer when focus is inside a plain input/textarea
+  ipcMain.handle('edit:native', (e, action: 'undo' | 'redo') => {
+    if (action === 'undo') e.sender.undo()
+    else if (action === 'redo') e.sender.redo()
+  })
   // Settings — folders can only be changed through a native picker
+  handle('agent:paths', () => {
+    const root = app.isPackaged ? process.resourcesPath : app.getAppPath()
+    return { cli: join(root, app.isPackaged ? 'ideas' : 'bin/ideas'), skill: join(root, 'skills/ideas/SKILL.md') }
+  })
   handle('settings:get', () => loadSettings())
   handle('settings:setTheme', async (theme: ThemeMode) => {
     const next = await saveSettings({ theme })
-    mainWindow?.setBackgroundColor(windowBg(next.theme))
+    mainWindow?.setBackgroundColor(windowBg(next.theme, next.style))
+    return next
+  })
+  handle('settings:setStyle', async (style: StylePreset) => {
+    const next = await saveSettings({ style })
+    mainWindow?.setBackgroundColor(windowBg(next.theme, next.style))
     return next
   })
   handle('settings:setShowCardMedia', (value: boolean) => saveSettings({ showCardMedia: Boolean(value) }))
@@ -350,8 +440,8 @@ function registerIpc(): void {
   // Papers
   handle('papers:list', () => listPapers(paperCtx()))
   handle('papers:getSummary', (id: string) => getPaperSummary(paperCtx(), String(id)))
-  handle('papers:save', (input: SavePaperIdeaInput, baseRev: string, force?: boolean) =>
-    savePaper(paperCtx(), input, String(baseRev ?? ''), Boolean(force))
+  handle('papers:save', (input: SavePaperIdeaInput, baseRev: string) =>
+    savePaper(paperCtx(), input, String(baseRev ?? ''))
   )
   handle('papers:patch', (id: string, patch: PaperPatch) => patchPaper(paperCtx(), String(id), patch ?? {}))
   handle('papers:importArxiv', (raw: string) => importArxiv(paperCtx(), String(raw ?? '')))
@@ -431,12 +521,23 @@ function registerIpc(): void {
   })
 
   // Nodes & canvas — every mutation returns the exact ChangeRecord used for undo / redo
+  handle('nodes:import', (project: string, path: string, position: CreateNodeInput['position']) => {
+    if (!/\.(md|markdown)$/i.test(path)) throw new Error('请拖入 Markdown 文件')
+    return importIdea(vaultCtx(), String(project), path, { position })
+  })
   handle('nodes:create', (input: CreateNodeInput) => createNode(vaultCtx(), input))
   handle('nodes:patch', (projectId: string, nodeId: string, patch: NodePatch, label?: string) =>
     patchNode(vaultCtx(), String(projectId), String(nodeId), patch ?? {}, label ? String(label) : undefined)
   )
-  handle('nodes:save', (projectId: string, node: ResearchNode, baseRev: string, force?: boolean) =>
-    saveNode(vaultCtx(), String(projectId), node, String(baseRev ?? ''), Boolean(force))
+  handle('nodes:draft', (node: ResearchNode, expect: string) => {
+    const { title, body, status, type, metrics, media, failureReason, gitBranch, gitCommit } = node
+    return preserveDraft(vaultCtx(), node.projectId, node.id,
+      { set: { title, body, status, type, metrics, media, failureReason, gitBranch, gitCommit }, expect,
+        summary: typeof node.extra?.summary === 'string' ? node.extra.summary : undefined,
+        result: typeof node.extra?.result === 'string' ? node.extra.result : undefined })
+  })
+  handle('nodes:save', (projectId: string, node: ResearchNode, baseRev: string) =>
+    saveNode(vaultCtx(), String(projectId), node, String(baseRev ?? ''))
   )
   handle('nodes:compileContext', async (projectId: string, nodeId: string) => {
     const project = await loadProject(vaultCtx(), String(projectId))
@@ -469,7 +570,7 @@ function registerIpc(): void {
   )
   handle('git:init', async (ref: RepoRef) => {
     const { path, kind } = await repoPathOf(ref)
-    await initGitRepo(path, kind === 'vault' ? ['.DS_Store', '*.tmp', '.ideas-trash/'] : undefined)
+    await initGitRepo(path, kind === 'vault' ? ['.DS_Store', '*.tmp', '.ideas-trash/', '.ideas-conflicts/', '.ideas-write.lock/'] : undefined)
     if (kind === 'vault') await commitChanges(path, 'Initial snapshot', 'all')
     return getGitRepoSummary(path)
   })
@@ -479,14 +580,31 @@ function registerIpc(): void {
     if (!Array.isArray(files)) throw new Error('请选择要提交的文件')
     return commitChanges(path, String(message ?? ''), files.map(String))
   })
-  handle('git:createBranch', async (ref: RepoRef, name: string, startPoint?: string) =>
-    createBranchFrom((await repoPathOf(ref)).path, String(name ?? ''), startPoint ? String(startPoint) : undefined)
+  async function editRepo<T>(ref: RepoRef, fn: (path: string) => Promise<T>) {
+    const { kind, path } = await repoPathOf(ref)
+    if (kind !== 'vault') return fn(path)
+    const result = await withVaultLock(vaultCtx(), () => fn(path))
+    sendExternalChange({ papers: true, projects: 'all' })
+    return result
+  }
+  handle('git:createBranch', (ref: RepoRef, name: string, startPoint?: string) =>
+    editRepo(ref, (path) => createBranchFrom(path, String(name ?? ''), startPoint ? String(startPoint) : undefined))
   )
-  handle('git:checkout', async (ref: RepoRef, branch: string) => checkoutBranch((await repoPathOf(ref)).path, String(branch ?? '')))
-  handle('git:writeFile', async (ref: RepoRef, relPath: string, content: string) => {
-    await writeRepoFile((await repoPathOf(ref)).path, String(relPath ?? ''), content)
-    return true
-  })
+  handle('git:checkout', (ref: RepoRef, branch: string) =>
+    editRepo(ref, (path) => checkoutBranch(path, String(branch ?? ''))))
+  handle('git:writeFile', (ref: RepoRef, relPath: string, content: string, original: string) =>
+    editRepo(ref, async (path) => {
+      if (typeof original !== 'string') throw new Error('请重新打开 Diff 读取原稿')
+      try {
+        await writeRepoFile(path, String(relPath ?? ''), content, hashContent(original))
+      } catch (error) {
+        if (!(error instanceof ChangedOnDisk) || ref.kind !== 'vault') throw error
+        const candidate = await resolveInside(path, join('.ideas-conflicts', 'diff', randomUUID() + '.md'))
+        await atomicWrite(candidate, content, null)
+        throw new Error('磁盘文件已变，Diff 候选稿保存在 ' + candidate)
+      }
+      return true
+    }))
 
   // Files of a project's bound folder
   handle('fs:listDir', async (projectId: string, relDir: string) => listDirectory(await codeRoot(projectId), String(relDir ?? '')))
@@ -522,18 +640,26 @@ if (!app.requestSingleInstanceLock()) {
     await ensureVault(vaultCtx())
     await migrateTrustedRepos(await listBoundRepoPaths(vaultCtx()))
     registerFileProtocol(allowedRoots)
+    installAppMenu()
     registerIpc()
     restartWatchers()
     createWindow()
 
     nativeTheme.on('updated', () => {
       const s = loadSettings()
-      if (s.theme === 'system') mainWindow?.setBackgroundColor(windowBg(s.theme))
+      if (s.theme === 'system') mainWindow?.setBackgroundColor(windowBg(s.theme, s.style))
     })
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      if (!mainWindow) createWindow()
+      else {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+      }
     })
+  }).catch((error) => {
+    dialog.showErrorBox('Ideas 启动失败', String(error))
+    app.quit()
   })
 
   app.on('window-all-closed', () => {

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, Copy, FolderOpen, GitFork, Trash2, X } from 'lucide-react'
-import { NODE_STATUSES } from '../../../shared/status'
-import type { NodeType, ResearchNode, SaveNodeResult } from '../../../shared/types'
+import { AlertTriangle, Check, ClipboardCopy, Copy, FolderOpen, GitFork, Link2, Trash2, X } from 'lucide-react'
+import { NODE_STATUSES, nodeStatusOption, normalizeNodeStatus } from '../../../shared/status'
+import { imagePaths, isDiscussion, isWork, pendingFor, sourceOf } from '../../../shared/research'
+import type { ProjectRecord, NodeType, ResearchNode, SaveNodeResult } from '../../../shared/types'
 import { errMsg, fileBytes, hasFiles, imageExt, isImageFile } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
 import { NodeMetaPanel } from './NodeMetaPanel'
@@ -10,8 +11,11 @@ import { StatusMenu } from './StatusMenu'
 interface CardEditorModalProps {
   /** Live node from the project state — updates when the file changes on disk */
   node: ResearchNode
+  project: ProjectRecord
   projectDir: string
-  onSave: (draft: ResearchNode, baseRev: string, force: boolean) => Promise<SaveNodeResult | null>
+  onNavigate: (nodeId: string) => void
+  onHandoff: () => Promise<void>
+  onSave: (draft: ResearchNode, baseRev: string) => Promise<SaveNodeResult | null>
   onDelete: (nodeId: string) => Promise<void>
   onFork: (node: ResearchNode) => Promise<void>
   onCopyBranchContext: (nodeId: string) => Promise<void>
@@ -19,16 +23,25 @@ interface CardEditorModalProps {
   onToast: (msg: string) => void
 }
 
-const NODE_TYPES: [NodeType, string][] = [
-  ['hypothesis', '假设'],
-  ['experiment', '实验'],
-  ['discussion', '讨论'],
+const RESEARCH_NODE_TYPES: [NodeType, string][] = [
+  ['hypothesis', 'Idea'],
+  ['experiment', 'Work'],
+  ['discussion', '讨论']
+]
+
+const ALL_NODE_TYPES: [NodeType, string][] = [
+  ...RESEARCH_NODE_TYPES,
   ['milestone', '里程碑']
 ]
 
+const DEFAULT_READ_SIZE = 15
+
 export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   node,
+  project,
   projectDir,
+  onNavigate,
+  onHandoff,
   onSave,
   onDelete,
   onFork,
@@ -40,7 +53,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [conflict, setConflict] = useState<ResearchNode | null>(null)
-  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>('edit')
+  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>(node.body.trim() ? 'preview' : 'edit')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Refs mirror state so async callbacks always see the latest values
@@ -49,6 +62,56 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
   const baseRevRef = useRef(node.rev)
+  const archived = useRef<{ draft: ResearchNode; path: string } | null>(null)
+  const missing = Array.isArray(draft.extra?.unresolved) ? draft.extra.unresolved : []
+  const pending = isWork(node) ? [] : pendingFor(project, node)
+  const source = sourceOf(draft)
+  const linked = project.nodes.filter(
+    (n) =>
+      n.id !== node.id &&
+      (node.parents.includes(n.id) ||
+        n.parents.includes(node.id) ||
+        (node.triggeredBy ?? []).includes(n.id) ||
+        (n.triggeredBy ?? []).includes(node.id) ||
+        pending.some((r) => r.work === n.id))
+  )
+  const [readSize, setReadSize] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('ideas.readSize'))
+      return Number.isFinite(saved) && saved >= 13 && saved <= 22 ? saved : DEFAULT_READ_SIZE
+    } catch {
+      return DEFAULT_READ_SIZE
+    }
+  })
+  const [showLinked, setShowLinked] = useState(false)
+  const linkedMenuRef = useRef<HTMLDivElement>(null)
+
+  const updateReadSize = (next: number): void => {
+    const clamped = Math.min(22, Math.max(13, next))
+    setReadSize(clamped)
+    try {
+      localStorage.setItem('ideas.readSize', String(clamped))
+    } catch {
+      // storage unavailable
+    }
+  }
+
+  useEffect(() => {
+    if (!showLinked) return
+    const onPointerDown = (e: MouseEvent): void => {
+      if (linkedMenuRef.current && !linkedMenuRef.current.contains(e.target as Node)) setShowLinked(false)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => window.removeEventListener('mousedown', onPointerDown)
+  }, [showLinked])
+
+  useEffect(() => () => {
+    if (dirtyRef.current && archived.current?.draft !== draftRef.current) {
+      void window.ideas.preserveDraft(draftRef.current, baseRevRef.current)
+        .then((path) => onToast('候选稿已保留在 ' + path))
+        .catch((err) => onToast(errMsg(err)))
+    }
+  }, [])
 
   useEffect(() => {
     setDraft(structuredClone(node))
@@ -75,18 +138,31 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
     setDirty(true)
   }
 
-  const commitSave = async (force = false): Promise<boolean> => {
+  const commitSave = async (): Promise<boolean> => {
+    if (saving) return false
+    if (!dirtyRef.current) return true
+    const submitted = draftRef.current
     setSaving(true)
     try {
-      const res = await onSave(draftRef.current, baseRevRef.current, force)
+      const res = await onSave(submitted, baseRevRef.current)
       if (!res) return false
       if (!res.ok) {
         setConflict(res.current)
-        onToast('此节点已在外部被修改，未保存——请选择保留哪个版本')
+        if (res.candidate) archived.current = { draft: submitted, path: res.candidate }
+        onToast('磁盘已有新稿。候选稿保存在 ' + res.candidate)
         return false
       }
       const saved = res.project.nodes.find((n) => n.id === draftRef.current.id)
       if (saved) baseRevRef.current = saved.rev
+      if (draftRef.current !== submitted) {
+        setConflict((prev) => prev?.rev === saved?.rev ? null : prev)
+        return false
+      }
+      if (saved) {
+        draftRef.current = structuredClone(saved)
+        setDraft(draftRef.current)
+      }
+      dirtyRef.current = false
       setDirty(false)
       setConflict(null)
       return true
@@ -95,43 +171,47 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
     }
   }
 
-  const loadExternal = (): void => {
-    if (!conflict) return
-    setDraft(structuredClone(conflict))
-    baseRevRef.current = conflict.rev
-    setDirty(false)
-    setConflict(null)
+  const loadExternal = async (close = false): Promise<void> => {
+    if (!conflict || saving) return
+    const local = draftRef.current
+    try {
+      const path = archived.current?.draft === local ? archived.current.path : await window.ideas.preserveDraft(local, baseRevRef.current)
+      if (draftRef.current !== local) return
+      archived.current = { draft: local, path }
+      dirtyRef.current = false
+      setDraft(structuredClone(conflict))
+      baseRevRef.current = conflict.rev
+      setDirty(false)
+      setConflict(null)
+      onToast('候选稿保存在 ' + path)
+      if (close) onClose()
+      else await window.ideas.showInFolder(path)
+    } catch (err) {
+      onToast(errMsg(err, '保存候选稿失败'))
+    }
   }
 
   const requestClose = async (): Promise<void> => {
-    if (conflict) {
-      const choice = await window.ideas.confirm({
-        type: 'warning',
-        message: '这个节点在外部被修改过，要保留哪个版本？',
-        detail: '「用我的版本覆盖」会替换外部改动；「放弃我的修改」保留磁盘上的版本。',
-        buttons: ['用我的版本覆盖', '放弃我的修改', '取消'],
-        defaultId: 2,
-        cancelId: 2
-      })
-      if (choice === 0 && (await commitSave(true))) onClose()
-      else if (choice === 1) onClose()
-      return
-    }
-    if (dirtyRef.current && !(await commitSave(false))) return
-    onClose()
+    if (conflict) return loadExternal(true)
+    if (await commitSave()) onClose()
   }
 
-  const latestRef = useRef({ requestClose, commitSave, onToast })
-  latestRef.current = { requestClose, commitSave, onToast }
+  const latestRef = useRef({ requestClose, commitSave, onToast, showLinked })
+  latestRef.current = { requestClose, commitSave, onToast, showLinked }
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing) return
       if (e.key === 'Escape') {
         e.preventDefault()
+        if (latestRef.current.showLinked) {
+          setShowLinked(false)
+          return
+        }
         void latestRef.current.requestClose()
-      } else if (e.metaKey && e.key.toLowerCase() === 's') {
+      } else if (e.metaKey && !e.altKey && !e.ctrlKey && e.code === 'KeyS') {
         e.preventDefault()
-        void latestRef.current.commitSave(false).then((ok) => ok && latestRef.current.onToast('已保存'))
+        void latestRef.current.commitSave().then((ok) => ok && latestRef.current.onToast('已保存'))
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -184,19 +264,35 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
     void insertImages(images)
   }
 
+  const nodeTypeOptions =
+    project.kind === 'mindmap' || draft.type === 'milestone' ? ALL_NODE_TYPES : RESEARCH_NODE_TYPES
+  const summary = typeof draft.extra?.summary === 'string' ? draft.extra.summary : ''
+  const result = isWork(draft) && typeof draft.extra?.result === 'string' ? draft.extra.result : ''
+  const editField = (key: 'summary' | 'result', value: string, label: string) => (
+    <div className="zen-summary-row">
+      <textarea className="zen-summary-input" aria-label={label} title={label}
+        rows={2} value={value}
+        onChange={(e) => patch({ extra: { ...draft.extra, [key]: e.target.value } })} />
+    </div>
+  )
+
   return (
     <div className="modal-backdrop" onClick={() => void requestClose()}>
-      <div className="zen-editor-sheet" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="zen-editor-sheet"
+        style={{ '--read-size': `${readSize}px` } as React.CSSProperties}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="zen-editor-header">
           <div className="zen-editor-left">
-            <StatusMenu value={draft.status} options={NODE_STATUSES} onChange={(status) => patch({ status })} />
+            <StatusMenu value={normalizeNodeStatus(draft.status)} options={NODE_STATUSES} onChange={(status) => patch({ status })} />
             <select
               className="node-type-select"
               value={draft.type}
               onChange={(e) => patch({ type: e.target.value as NodeType })}
               title="节点类型"
             >
-              {NODE_TYPES.map(([v, label]) => (
+              {nodeTypeOptions.map(([v, label]) => (
                 <option key={v} value={v}>
                   {label}
                 </option>
@@ -218,26 +314,29 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
           </div>
 
           <div className="zen-editor-actions">
-            <button className="btn btn-primary btn-xs" onClick={() => onCopyBranchContext(draft.id)}>
-              <Copy size={12} /> 复制分支给 AI
+            <button className="icon-btn" title="复制分支给 AI" aria-label="复制分支给 AI" onClick={async () => { if (await commitSave()) await onCopyBranchContext(draft.id) }}>
+              <Copy size={12} />
             </button>
-            <button
-              className="btn btn-ghost btn-xs"
-              onClick={async () => {
-                if (dirtyRef.current && !(await commitSave(false))) return
-                onClose()
-                await onFork(draftRef.current)
-              }}
-              title="从此节点分叉"
-            >
-              <GitFork size={12} /> 分叉
-            </button>
-            <button className="icon-btn" onClick={() => window.ideas.showInFolder(draft.filePath).catch(() => undefined)} title="在 Finder 中显示 .md 文件">
+            {!isDiscussion(draft) && (
+              <button
+                className="btn btn-ghost btn-xs"
+                onClick={async () => {
+                  if (!(await commitSave())) return
+                  onClose()
+                  await onFork(draftRef.current)
+                }}
+                title={project.kind === 'mindmap' ? '分叉' : isWork(draft) ? '推进工作' : '留新版本'}
+              >
+                <GitFork size={12} />
+              </button>
+            )}
+            <button className="icon-btn" onClick={() => window.ideas.showInFolder(draft.filePath).catch(() => undefined)} title={draft.filePath}>
               <FolderOpen size={13} />
             </button>
             <button
-              className="icon-btn danger-text"
+              className="icon-btn danger-text" disabled={Boolean(conflict) || saving}
               onClick={async () => {
+                if (conflict || !(await commitSave())) return
                 onClose()
                 await onDelete(draft.id)
               }}
@@ -254,12 +353,9 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
         {conflict && (
           <div className="conflict-banner">
             <AlertTriangle size={13} />
-            <span>这个节点刚在外部（VS Code / Agent）被修改，你的改动尚未保存。</span>
-            <button className="btn btn-ghost btn-xs" onClick={loadExternal}>
-              载入外部版本
-            </button>
-            <button className="btn btn-secondary btn-xs" onClick={() => void commitSave(true)}>
-              用我的版本覆盖
+            <span>磁盘上有新稿。关闭时会另存你的候选稿，保留双方修改。</span>
+            <button className="btn btn-secondary btn-xs" onClick={() => void loadExternal()}>
+              另存并定位候选稿，载入新稿
             </button>
           </div>
         )}
@@ -268,12 +364,26 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
           <input
             className="zen-title-input"
             type="text"
-            autoFocus
+            autoFocus={!draft.body}
             value={draft.title}
             onChange={(e) => patch({ title: e.target.value })}
-            placeholder="节点标题..."
           />
 
+          {isWork(draft) && typeof draft.extra?.result === 'string' && editField('result', result, '工作结果')}
+          {(viewMode !== 'preview' || (dirty && summary !== node.extra?.summary && typeof draft.extra?.summary === 'string') || (summary.trim() && ![result, draft.title, draft.body].some((s) => s.trim() === summary.trim()))) &&
+            editField('summary', summary, '卡片摘要')}
+
+          {Boolean(source || draft.extra?.derivedFrom || draft.triggeredBy?.length || pending.length) && (
+            <div className="node-provenance">
+              {Boolean(draft.extra?.derivedFrom) && <div>派生自 {String((draft.extra?.derivedFrom as { id: string }).id)}，原有观测归原方案。</div>}
+              {Boolean(draft.triggeredBy?.length) && <div>由工作 {draft.triggeredBy!.join('、')} 催生修订。</div>}
+              {pending.length > 0 && <div>待复核工作　{[...new Set(pending.map((r) => r.work))].join('、')}</div>}
+              {source && <details>
+                <summary>原稿　{source}{missing.length ? ' · ' + missing.length + ' 处引用待定位' : ''}</summary>
+                {missing.map((path) => <div key={String(path)}>待定位　{String(path)}</div>)}
+              </details>}
+            </div>
+          )}
           <NodeMetaPanel draft={draft} projectDir={projectDir} onChange={patch} onToast={onToast} />
 
           <div className={`zen-md-panes mode-${viewMode}`}>
@@ -282,7 +392,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
                 ref={textareaRef}
                 className="zen-md-textarea"
                 value={draft.body}
-                onChange={(e) => patch({ body: e.target.value })}
+                onChange={(e) => patch({ body: draft.body.includes('\r\n') ? e.target.value.replace(/\n/g, '\r\n') : e.target.value })}
                 onPaste={handlePaste}
                 onDragOver={(e) => {
                   if (!hasFiles(e)) return
@@ -290,24 +400,97 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
                   e.dataTransfer.dropEffect = 'copy'
                 }}
                 onDrop={handleDrop}
-                placeholder="写下假设、与 LLM Agent 的推演要点、实验结果或公式（支持 Markdown、$LaTeX$，可直接 ⌘V 粘贴或拖入截图）..."
               />
             )}
             {(viewMode === 'preview' || viewMode === 'split') && (
               <div
                 className="markdown-preview zen-md-preview"
                 data-base-dir={projectDir}
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(draft.body || '*暂无内容*', projectDir) }}
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(draft.body, projectDir, imagePaths(draft), source) }}
               />
             )}
           </div>
         </div>
 
         <div className="zen-editor-footer">
-          <span className="mono-meta">{draft.id}.md</span>
-          <button className="btn btn-ghost btn-xs" onClick={() => void commitSave(false).then((ok) => ok && onToast('已保存'))} disabled={!dirty || saving}>
-            <Check size={12} /> {saving ? '保存中...' : dirty ? '保存 (⌘S)' : '已同步'}
-          </button>
+          <div className="reader-footer-left">
+            <div className="reader-size-group" title="调整阅读与编辑字号">
+              <button type="button" className="reader-tool-btn" onClick={() => updateReadSize(readSize - 1)} disabled={readSize <= 13} title="减小字号">
+                A−
+              </button>
+              <button type="button" className="reader-size-val" onClick={() => updateReadSize(DEFAULT_READ_SIZE)} title="重置字号为 15px">
+                {readSize}
+              </button>
+              <button type="button" className="reader-tool-btn" onClick={() => updateReadSize(readSize + 1)} disabled={readSize >= 22} title="增大字号">
+                A+
+              </button>
+            </div>
+
+            {linked.length > 0 && (
+              <div className="reader-linked-wrap" ref={linkedMenuRef}>
+                <button
+                  type="button"
+                  className={`reader-tool-btn ${showLinked ? 'is-active' : ''}`}
+                  onClick={() => setShowLinked((v) => !v)}
+                  title="跳转到上游、下游或待复核工作"
+                >
+                  <Link2 size={12} />
+                </button>
+                {showLinked && (
+                  <div className="reader-linked-popover">
+                    {linked.map((n) => {
+                      const rel = isDiscussion(n)
+                        ? '关联讨论'
+                        : isDiscussion(node) && node.parents.includes(n.id)
+                          ? '挂载目标'
+                          : node.parents.includes(n.id)
+                            ? '上游'
+                            : (node.triggeredBy ?? []).includes(n.id)
+                              ? '触发来源'
+                              : (n.triggeredBy ?? []).includes(node.id)
+                                ? '催生方案'
+                                : pending.some((r) => r.work === n.id)
+                                  ? '待复核'
+                                  : '下游'
+                      const st = nodeStatusOption(n.status)
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          className="reader-linked-item"
+                          onClick={async () => {
+                            setShowLinked(false)
+                            if (await commitSave()) onNavigate(n.id)
+                          }}
+                        >
+                          <span className={`signal-dot light-${st.light} active`} />
+                          <span className={`reader-rel-tag ${rel === '待复核' ? 'is-pending' : ''}`}>{rel}</span>
+                          <span className="truncate">{n.title}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="reader-tool-btn"
+              onClick={async () => {
+                if (await commitSave()) await onHandoff()
+              }}
+              title="复制此节点的 Agent 接手说明（含 Skill 与 CLI 路径）"
+            >
+              <ClipboardCopy size={12} />
+            </button>
+          </div>
+
+          <div className="reader-footer-right">
+            {dirty && <button className="icon-btn" title="保存 (⌘S)" aria-label="保存" onClick={() => void commitSave()} disabled={saving}>
+              <Check size={12} />
+            </button>}
+          </div>
         </div>
       </div>
     </div>

@@ -36,6 +36,32 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({ projects, papers, on
     else if (hit.kind === 'paper') onOpenPaper(hit.targetId)
   }
 
+  const latestRef = useRef({ hits, active, open, onClose })
+  latestRef.current = { hits, active, open, onClose }
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.isComposing) return
+      const { hits: curHits, active: curActive, open: curOpen, onClose: curClose } = latestRef.current
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        curClose()
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setActive((i) => Math.min(Math.max(0, curHits.length - 1), i + 1))
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setActive((i) => Math.max(0, i - 1))
+      } else if (e.key === 'Enter' && curHits[curActive]) {
+        e.preventDefault()
+        curOpen(curHits[curActive])
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   return (
     <div className="modal-backdrop search-backdrop" onClick={onClose}>
       <div className="global-search" onClick={(e) => e.stopPropagation()}>
@@ -43,32 +69,13 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({ projects, papers, on
           <Search size={15} className="muted-icon" />
           <input
             autoFocus
-            placeholder="搜索课题、节点正文、论文笔记、作者、标签…"
+            aria-label="全局搜索"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault()
-                setActive((i) => Math.min(hits.length - 1, i + 1))
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault()
-                setActive((i) => Math.max(0, i - 1))
-              } else if (e.key === 'Enter' && hits[active]) {
-                e.preventDefault()
-                open(hits[active])
-              } else if (e.key === 'Escape') {
-                e.preventDefault()
-                e.stopPropagation()
-                onClose()
-              }
-            }}
           />
-          <kbd>esc</kbd>
         </div>
         <div className="global-search-results" ref={listRef}>
-          {query.trim() === '' ? (
-            <div className="global-search-hint">支持中文词语、英文前缀与拼写容错 · ↑↓ 选择 · ↵ 打开</div>
-          ) : hits.length === 0 ? (
+          {query.trim() === '' ? null : hits.length === 0 ? (
             <div className="global-search-hint">没有找到「{query}」</div>
           ) : (
             hits.map((h, i) => (
@@ -79,9 +86,8 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({ projects, papers, on
                 onMouseEnter={() => setActive(i)}
                 onClick={() => open(h)}
               >
-                <span className={`gs-kind kind-${h.kind}`}>
+                <span title={KIND_LABEL[h.kind]} aria-label={KIND_LABEL[h.kind]} className={`gs-kind kind-${h.kind}`}>
                   {h.kind === 'project' ? <GitFork size={12} /> : h.kind === 'node' ? <CircleDot size={12} /> : <BookOpen size={12} />}
-                  {KIND_LABEL[h.kind]}
                 </span>
                 <span className="gs-title truncate">{h.title}</span>
                 <span className="gs-sub truncate">{h.subtitle}</span>
