@@ -3,6 +3,7 @@ import { basename, dirname, extname, resolve } from 'node:path'
 import { isInside, resolveInside } from './fsutil'
 import type { CanvasNodePosition, CreateNodeResult } from '../shared/types'
 import { sourceOf } from '../shared/research'
+import { proseMatches } from '../shared/mdLiterals'
 import { createNode, loadProject, withVaultLock, saveProjectAsset, type VaultCtx } from './vault'
 
 export async function readMarkdown(path: string) {
@@ -21,7 +22,7 @@ async function importDocument(ctx: VaultCtx, project: string, sourcePath: string
   const sourceAssets: Record<string, string> = Object.create(null)
   const root = dirname(sourcePath)
   const links = /(!?)\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))|^\s*\[[^\]]+\]:\s*(\S+)/gm
-  for (const [, image, angled, inline, ref] of body.matchAll(links)) {
+  for (const [, image, angled, inline, ref] of proseMatches(body, links)) {
     const href = angled || inline || ref
     if (/^(?:[a-z][\w+.-]*:|#|\/\/)/i.test(href)) continue
     try {

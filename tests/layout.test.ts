@@ -4,6 +4,7 @@ import {
   computeMindmapLayout,
   computeMindmapMeta,
   computeResearchLayout,
+  discussionSlot,
   nearby,
   nearbyMindmap,
   RESEARCH_NODE_W
@@ -138,5 +139,35 @@ describe('mindmap tidy tree layout', () => {
     const slot = nearbyMindmap(occupied, { x: 300, y: 184 })
     expect(slot.x).toBe(300)
     expect(slot.y).toBeGreaterThan(184)
+  })
+})
+
+describe('incremental placement from the evaluation canvases', () => {
+  const paperRail = (count: number, x = 80) =>
+    Object.fromEntries(Array.from({ length: count }, (_, i) => ['paper:p' + i, { x, y: -536 + i * 164 }]))
+
+  it('keeps a discussion next to a root Idea whose left side is full of papers', () => {
+    const idea = stub('n01', { type: 'hypothesis' })
+    const disc = stub('n08', { type: 'discussion', parents: ['n01'] })
+    const positions = { ...paperRail(9), n01: { x: 400, y: 120 }, n02: { x: 400, y: 364 } }
+    const pos = discussionSlot(positions, [idea, stub('n02', { parents: ['n01'] }), disc], idea, positions.n01, 190)
+    expect(Math.hypot(pos.x - 400, pos.y - 120)).toBeLessThan(320)
+    expect(pos.x).toBeGreaterThanOrEqual(400)
+  })
+
+  it('does not drop a discussion on the edge between two Idea versions', () => {
+    const v1 = stub('n01', { type: 'hypothesis' })
+    const v2 = stub('n07', { type: 'hypothesis', parents: ['n01'] })
+    const positions = { n01: { x: 400, y: 120 }, n07: { x: 1264, y: 120 } }
+    const pos = discussionSlot(positions, [v1, v2], v2, positions.n07, 190)
+    expect(pos.y + 190).toBeLessThanOrEqual(120)
+  })
+
+  it('places a third child Work to the right, never over the paper rail', () => {
+    const nodes = [stub('n02'), stub('n03', { parents: ['n02'] }), stub('n04', { parents: ['n02'] })]
+    const positions = { ...paperRail(4), n02: { x: 400, y: 364 }, n03: { x: 400, y: 608 }, n04: { x: 816, y: 608 } }
+    const pos = nearby(positions, nodes, { x: 400, y: 608 }, 'down', 190)
+    expect(pos.x).toBeGreaterThan(816)
+    expect(pos.y).toBe(608)
   })
 })

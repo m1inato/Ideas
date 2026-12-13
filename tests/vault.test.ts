@@ -260,8 +260,9 @@ describe('work -> idea dashed trigger links', () => {
     const idea = await createNode(ctx, { projectId: proj.id, title: '主思路', type: 'hypothesis', summary: '原始卡片摘要', position: { x: 400, y: 80 } })
     const disc = await createNode(ctx, { projectId: proj.id, title: '评审讨论', type: 'discussion', parents: [idea.nodeId], body: '讨论要点内容' })
     const loaded = (await loadProject(ctx, proj.id))!
-    // Discussion hangs to the left of the Idea (same side-attachment model as Papers)
-    expect(loaded.canvas.positions[disc.nodeId].x).toBeLessThan(loaded.canvas.positions[idea.nodeId].x)
+    // Over an Idea the discussion sits above it: the left side is the paper rail / version edge
+    expect(loaded.canvas.positions[disc.nodeId].x).toBe(loaded.canvas.positions[idea.nodeId].x)
+    expect(loaded.canvas.positions[disc.nodeId].y).toBeLessThan(loaded.canvas.positions[idea.nodeId].y)
     expect(compileBranchContext(loaded, idea.nodeId, []).markdown).toContain('讨论要点内容')
 
     // Editing card summary via saveNode updates frontmatter summary, and clearing removes it

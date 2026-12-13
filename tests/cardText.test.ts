@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { receiptSummary } from '../src/shared/research'
 import { cardPreview, stripInline, summarizeForCard } from '../src/renderer/src/lib/cardText'
 import type { ResearchNode } from '../src/shared/types'
 
@@ -65,5 +66,28 @@ describe('card text summary', () => {
       extra: { ideasWork: true, summary: 'PushT 六组配对验证' }
     }
     expect(cardPreview(work)).toBe('PushT 六组配对验证')
+  })
+})
+
+describe('receipt summaries', () => {
+  it('leads with a finding title and skips tables', () => {
+    const body = [
+      '# S2 回传：部署时按 Q 挑选在全部检查点上稳定提升',
+      '',
+      '## 关键结果',
+      '| 组 | A | B |',
+      '|---|---|---|',
+      '| PostBC | 0.815 | 0.885 |',
+      '',
+      '- **结论**：B 在 9/9 个检查点上不降。',
+      '- 分歧门槛无效。'
+    ].join('\n')
+    expect(receiptSummary(body)).toBe('S2 回传：部署时按 Q 挑选在全部检查点上稳定提升。结论：B 在 9/9 个检查点上不降。分歧门槛无效。')
+  })
+
+  it('keeps the items of a list introduced with a colon and cuts at a sentence', () => {
+    const body = '结果推翻了 H2 与 H3：\n\n1. **H2**：AUC -0.069，不成立。\n2. H3：-0.032，不成立。\n\n## 明细\n不应出现'
+    expect(receiptSummary(body)).toBe('结果推翻了 H2 与 H3：H2：AUC -0.069，不成立。H3：-0.032，不成立。')
+    expect(receiptSummary('短。' + '很长的句子。'.repeat(80), 40)).toMatch(/。…$/)
   })
 })

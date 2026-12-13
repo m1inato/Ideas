@@ -336,22 +336,56 @@ export function computeResearchLayout(
     nextPaperY = desired + PAPER_NODE_H + PAPER_GAP_Y
   }
 
-  // Place Discussion nodes as side-attached cards (same dashed-attachment model as Papers)
+  // Place Discussion nodes as side-attached cards next to their anchor (see discussionSlot)
   if (discussions.length > 0) {
     const placedNodes = nodes.filter((n) => !isDiscussion(n))
     for (const d of discussions) {
       const anchorId = d.parents.find((pid) => Boolean(positions[pid]))
-      const anchorPos = anchorId ? positions[anchorId] : undefined
+      const anchor = anchorId ? byId.get(anchorId) : undefined
       const dH = heightOf(d)
-      const start = anchorPos
-        ? { x: Math.round(anchorPos.x - DISCUSSION_NODE_W - 64), y: Math.round(anchorPos.y) }
-        : { x: hasLeftRail ? Math.round(startX - DISCUSSION_NODE_W - PAPER_GAP_X) : startX, y: Math.round(Math.max(nextPaperY, laneY)) }
-      positions[d.id] = nearby(positions, [...placedNodes, d], start, 'down', dH, DISCUSSION_NODE_W, 'vertical')
+      positions[d.id] = anchor
+        ? discussionSlot(positions, [...placedNodes, d], anchor, positions[anchor.id], dH)
+        : nearby(positions, [...placedNodes, d],
+          { x: hasLeftRail ? Math.round(startX - DISCUSSION_NODE_W - PAPER_GAP_X) : startX, y: Math.round(Math.max(nextPaperY, laneY)) },
+          'down', dH, DISCUSSION_NODE_W, 'vertical')
       placedNodes.push(d)
     }
   }
 
   return positions
+}
+
+/**
+ * Where a discussion card goes. Beside a Work it hangs on the left (the side-attachment used for
+ * papers), else on the right. Over an Idea the left side is contested — the paper rail beside a root
+ * Idea, the version edge beside a derived one — so it sits above, where the Idea row leaves room.
+ * The first free slot wins; if none is free, the nearest result of the searches.
+ */
+export function discussionSlot(
+  positions: Record<string, CanvasNodePosition>,
+  nodes: ResearchNode[],
+  anchor: ResearchNode,
+  at: CanvasNodePosition,
+  height: number
+): CanvasNodePosition {
+  const left = { x: Math.round(at.x - DISCUSSION_NODE_W - 64), y: Math.round(at.y) }
+  const right = { x: Math.round(at.x + nodeWidth(anchor) + 64), y: Math.round(at.y) }
+  const above = { x: Math.round(at.x), y: Math.round(at.y - height - 56) }
+  const tries: [CanvasNodePosition, 'down' | 'right', 'vertical' | 'horizontal'][] = isWork(anchor)
+    ? [[left, 'down', 'vertical'], [right, 'down', 'vertical']]
+    : [[above, 'right', 'horizontal'], [left, 'down', 'vertical']]
+  let best: CanvasNodePosition | undefined
+  let bestDist = Infinity
+  for (const [start, axis, spread] of tries) {
+    const pos = nearby(positions, nodes, start, axis, height, DISCUSSION_NODE_W, spread)
+    if (pos.x === start.x && pos.y === start.y) return pos
+    const dist = Math.hypot(pos.x - at.x, pos.y - at.y)
+    if (dist < bestDist) {
+      best = pos
+      bestDist = dist
+    }
+  }
+  return best!
 }
 
 export function computeAutoLayout(
@@ -640,9 +674,11 @@ export function nearby(
   const stepX = width + 64
   const stepY = height + 52
 
-  // First try staying on the preferred sibling band (forward along spread direction, then opposite)
-  for (let step = 0; step <= 8; step++) {
-    for (const sign of step === 0 ? [1] : [1, -1]) {
+  // First try staying on the preferred sibling band. Columns of Works flow rightwards only: stepping
+  // left would cross the parent's column or the paper rail. Vertical bands try below, then above.
+  const signs = spread === 'horizontal' ? [1] : [1, -1]
+  for (let step = 0; step <= (spread === 'horizontal' ? 16 : 8); step++) {
+    for (const sign of step === 0 ? [1] : signs) {
       const pos = {
         x: start.x + (spread === 'horizontal' ? step * sign * stepX : 0),
         y: start.y + (spread === 'vertical' ? step * sign * stepY : 0)

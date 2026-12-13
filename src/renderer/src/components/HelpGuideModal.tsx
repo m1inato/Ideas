@@ -64,7 +64,7 @@ const SHORTCUT_GROUPS: { title: string; rows: [string, string][] }[] = [
       ['Enter', '向下开展工作（在 Work 上继续向下推进下一轮）'],
       ['Tab', '向右留新版本 Idea（在 Work 上向右新建平行工作）'],
       ['⇧Tab', '在 Work 上触发下一轮 Idea 修订（虚线触发）'],
-      ['D', '侧挂独立讨论卡片（虚线关联当前节点）'],
+      ['D', '挂独立讨论卡片（Idea 上方、Work 侧边，虚线关联当前节点）'],
       ['框选 + 右键', '批量冻结 / 解冻所选节点（保留原有状态，支持 ⌘Z 撤销）'],
       ['F', '聚焦阅读当前节点（再按 F 或 Esc 返回原视野）'],
       ['Space / 双击', '打开 Markdown 与 KaTeX 编辑器'],

@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ensureAgentFiles, readAgentDocs, resetAgentDoc, saveAgentDoc, type AgentFilesOpts } from '../src/main/agentFiles'
+import { ensureAgentFiles, readAgentDocs, resetAgentDoc, saveAgentDoc, SHIPPED, templateDigest, type AgentFilesOpts } from '../src/main/agentFiles'
 
 const dirs: string[] = []
 async function makeEnv(): Promise<{ opts: AgentFilesOpts; root: string }> {
@@ -58,5 +58,41 @@ describe('vault .ideas/ agent files', () => {
     const afterReset = await resetAgentDoc(opts, 'skill')
     expect(afterReset.skill).toBe('# Default Skill\n')
     expect(afterReset.skillCustomized).toBe(false)
+  })
+
+  it('upgrades copies the user never edited and leaves customized ones alone', async () => {
+    const { opts } = await makeEnv()
+    const skill = join(opts.bundledRoot, 'skills', 'ideas', 'SKILL.md')
+    const research = join(opts.bundledRoot, 'skills', 'ideas', 'references', 'research.md')
+    await ensureAgentFiles(opts)
+    await saveAgentDoc(opts, 'research', '# My research rules\n')
+    await writeFile(skill, '# Skill v2\n', 'utf-8')
+    await writeFile(research, '# Research v2\n', 'utf-8')
+    const upgraded = await readAgentDocs(opts)
+    expect(upgraded.skill).toBe('# Skill v2\n')
+    expect(upgraded.research).toBe('# My research rules\n')
+    expect(upgraded.researchCustomized).toBe(true)
+  })
+
+  it('recognises templates shipped before upgrade tracking existed', async () => {
+    const { opts } = await makeEnv()
+    const vaultSkill = join(opts.vaultPath, '.ideas', 'skills', 'ideas', 'SKILL.md')
+    await mkdir(join(opts.vaultPath, '.ideas', 'skills', 'ideas', 'references'), { recursive: true })
+    const old = await readFile(join(process.cwd(), 'skills', 'ideas', 'SKILL.md'), 'utf-8')
+    await writeFile(vaultSkill, old, 'utf-8')
+    await writeFile(join(opts.bundledRoot, 'skills', 'ideas', 'SKILL.md'), '# Skill next\n', 'utf-8')
+    await ensureAgentFiles(opts)
+    expect(await readFile(vaultSkill, 'utf-8')).toBe('# Skill next\n')
+    await writeFile(vaultSkill, old + '\n我的规则\n', 'utf-8')
+    await writeFile(join(opts.bundledRoot, 'skills', 'ideas', 'SKILL.md'), '# Skill after\n', 'utf-8')
+    await ensureAgentFiles(opts)
+    expect(await readFile(vaultSkill, 'utf-8')).toContain('我的规则')
+  })
+
+  it('lists the bundled templates as shipped (add the new hash when editing them)', async () => {
+    for (const [key, file] of [['skill', 'SKILL.md'], ['research', 'references/research.md']] as const) {
+      const text = await readFile(join(process.cwd(), 'skills', 'ideas', file), 'utf-8')
+      expect(SHIPPED[key]).toContain(templateDigest(text))
+    }
   })
 })

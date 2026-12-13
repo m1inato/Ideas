@@ -8,13 +8,16 @@ export function localDay(iso: string): string {
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')
 }
 
-export const PROPOSAL_ACTIONS: ProposalAction[] = ['freeze', 'unfreeze', 'adopt', 'abandon', 'branch', 'revisit', 'review']
+export const PROPOSAL_ACTIONS: ProposalAction[] = ['freeze', 'unfreeze', 'adopt', 'abandon', 'keep', 'branch', 'revisit', 'review']
+/** Actions about this node's own fate; by default they compete in one 'route' decision. */
+export const ROUTE_ACTIONS: ProposalAction[] = ['freeze', 'unfreeze', 'adopt', 'abandon', 'keep']
 
 export const PROPOSAL_LABELS: Record<ProposalAction, { badge: string; applyLabel: string }> = {
   freeze: { badge: '建议冻结', applyLabel: '确认冻结' },
   unfreeze: { badge: '建议解冻', applyLabel: '确认解冻' },
   adopt: { badge: '建议采纳', applyLabel: '确认采纳' },
   abandon: { badge: '建议放弃', applyLabel: '确认放弃' },
+  keep: { badge: '建议维持原状', applyLabel: '确认维持' },
   branch: { badge: '建议另起分支', applyLabel: '新建分支' },
   revisit: { badge: '建议重新审视', applyLabel: '标记已阅' },
   review: { badge: '需你判断', applyLabel: '标记已阅' }
@@ -29,6 +32,30 @@ export const isDiscussion = (n: ResearchNode): boolean => n.type === 'discussion
 export const isIdea = (n: ResearchNode): boolean => !isWork(n) && !isDiscussion(n)
 export const role = (n: ResearchNode): string =>
   isWork(n) ? 'Work' : isDiscussion(n) ? '讨论' : n.type === 'milestone' ? '里程碑' : 'Idea'
+/** "n07-long-slug" → "n07" for inline annotations (the CLI accepts both). */
+export const shortId = (id: string): string => /^n\d+(?=-|$)/.exec(id)?.[0] ?? id
+
+/** Stable, language-independent role for machine output (CLI JSON). */
+export const roleKey = (n: ResearchNode): 'Idea' | 'Work' | 'Discussion' | 'Milestone' =>
+  isWork(n) ? 'Work' : isDiscussion(n) ? 'Discussion' : n.type === 'milestone' ? 'Milestone' : 'Idea'
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '')
+/**
+ * Everything a writer reasons about, without the review queue (proposals, decision log, reviewed
+ * receipts) and timestamps. Two versions with the same key differ only in that queue.
+ */
+export function contentKey(n: Pick<ResearchNode, 'title' | 'type' | 'status' | 'frozen' | 'judgment' | 'body' | 'metrics' | 'parents' |
+  'triggeredBy' | 'papers' | 'failureReason' | 'media' | 'gitBranch' | 'gitCommit'> & { extra?: Record<string, unknown> }): string {
+  return JSON.stringify([
+    n.title, n.type, n.status, Boolean(n.frozen), n.judgment ?? '', n.body, str(n.extra?.summary), str(n.extra?.result),
+    n.metrics, n.parents, n.triggeredBy ?? [], n.papers, n.failureReason ?? '', n.media, n.gitBranch ?? '', n.gitCommit ?? ''
+  ])
+}
+
+/** Agents often restate the label the brief already prints ("当前判断（日期）："). Keep only the judgment. */
+export function cleanJudgment(text: string): string {
+  return text.trim().replace(/^(?:[*_]{0,2})(?:当前判断|当前认识|Current judgment)(?:\s*[（(][^）)\n]{0,24}[）)])?(?:[*_]{0,2})\s*[:：]\s*(?:[*_]{2}\s*)?/i, '').trim()
+}
 
 /** All Works directly or transitively owned by a specific Idea (sorted by progress). */
 export function worksForIdea(p: ProjectRecord, ideaId: string): ResearchNode[] {
@@ -45,9 +72,41 @@ export function workResult(n: ResearchNode): string {
   const last = isWork(n) ? receipts(n).filter((r) => r.work === n.id).at(-1) : undefined
   const result = typeof n.extra?.result === 'string' ? n.extra.result.trim() : ''
   if (!last || (n.extra?.resultReceipt === last.key && result)) return result
-  const text = last.body.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)
-    .map((line) => line.trim()).find((line) => line && !/^#|^```|^---/.test(line))
-  return '最新回传 · ' + (text?.slice(0, 260) || '查看原文')
+  return '最新回传 · ' + (receiptSummary(last.body) || '查看原文')
+}
+
+/** List items read as one sentence: "；" between items unless a line already ends a clause. */
+const joinLines = (lines: string[]) => lines.reduce((acc, l) => !acc ? l : acc + (/[。；;！？!?：:]$/.test(acc) ? '' : '；') + l, '')
+const plain = (line: string) => line.replace(/\*\*|__|`/g, '').replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').trim()
+
+/**
+ * One-paragraph gist of a server report: its title when it states the finding, then the first prose
+ * block (a list introduced by "…：" keeps its items). Tables, code and later sections are skipped;
+ * the cut falls on a sentence boundary and is marked with "…".
+ */
+export function receiptSummary(body: string, max = 280): string {
+  const lines = body.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)
+  const title = plain(lines.find((l) => /^#\s+\S/.test(l))?.replace(/^#\s+/, '') ?? '')
+  const block: string[] = []
+  let fence = false
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (/^(```|~~~)/.test(line)) { fence = !fence; continue }
+    if (fence) continue
+    const skip = !line || /^#/.test(line) || /^\|/.test(line) || /^[-*_]{3,}$/.test(line) || /^!\[/.test(line)
+    if (skip) {
+      if (block.length && !/[:：]$/.test(block.at(-1)!)) break
+      continue
+    }
+    block.push(plain(line))
+    if (joinLines(block).length >= max) break
+  }
+  const prose = joinLines(block)
+  const text = title.length >= 10 ? (prose ? title + '。' + prose : title) : prose || title
+  if (text.length <= max) return text
+  const cut = text.slice(0, max)
+  const stop = Math.max(...['。', '；', ';', '！', '？'].map((p) => cut.lastIndexOf(p)))
+  return (stop >= max * 0.5 ? cut.slice(0, stop + 1) : cut.trimEnd()) + '…'
 }
 
 function validOpinion(p: NodeProposal): boolean {
@@ -69,15 +128,23 @@ export function proposalsFor(n: ResearchNode): NodeProposal[] {
 /**
  * Decision group key for a proposal:
  * - Explicit `topic` groups multi-model opinions debating the same question.
- * - Lifecycle actions (`freeze`/`unfreeze`/`adopt`/`abandon`) default to `'route'` so competing
+ * - Lifecycle actions (`freeze`/`unfreeze`/`adopt`/`abandon`/`keep`) default to `'route'` so competing
  *   recommendations on this node's fate stay together.
  * - Independent explorations (`branch`/`revisit`/`review`) default to their own independent topic
  *   so resolving `'route'` never discards a sibling `'branch'` proposal.
  */
 export function proposalTopic(p: NodeProposal, index = 0): string {
   if (p.topic?.trim()) return p.topic.trim()
-  if (['freeze', 'unfreeze', 'adopt', 'abandon'].includes(p.action)) return 'route'
+  if (ROUTE_ACTIONS.includes(p.action)) return 'route'
   return p.id ? `${p.action}:${p.id}` : `${p.action}:${index + 1}`
+}
+
+/** Human label of a decision group: "路线决定", "另起分支", or the agents' own topic. */
+export function topicLabel(topic: string): string {
+  if (topic === 'route') return '路线决定'
+  const auto = /^(branch|revisit|review|keep):/.exec(topic)?.[1]
+  if (auto) return auto === 'branch' ? '另起分支' : auto === 'revisit' ? '重新审视' : auto === 'keep' ? '维持原状' : '需你判断'
+  return topic
 }
 
 export interface ProposalGroup {

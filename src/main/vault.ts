@@ -3,9 +3,10 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { realpath, lstat } from 'node:fs/promises'
 import lockfile from 'proper-lockfile'
-import { computeAutoLayout, computeResearchLayout, DISCUSSION_NODE_W, PAPER_NODE_W, PAPER_NODE_H, estimatedHeight, nearby, subtreeRightEdge } from '../shared/layout'
+import { computeAutoLayout, computeResearchLayout, discussionSlot, PAPER_NODE_W, PAPER_NODE_H, estimatedHeight, nearby, subtreeRightEdge } from '../shared/layout'
 import { nodeStatusOption } from '../shared/status'
 import {
+  cleanJudgment,
   deriveBranchTitle,
   proposalsFor,
   proposalTopic,
@@ -49,6 +50,7 @@ import type {
   SaveNodeResult
 } from '../shared/types'
 import { editDoc, asString, asStringArray, mergeFrontmatter, parseDoc, pickUnknown, stringifyDoc, type ParsedDoc } from './frontmatter'
+import { contentRev, priorRevsOf, sameContentSince } from './revs'
 import { ChangedOnDisk, verifyRevision, resolveInside, atomicWrite, hashContent, isSafeSegment, moveToTrash, slugify, type TrashFn } from './fsutil'
 
 /** Never fold long strings (paths, ideas) — keeps project.yaml easy to edit and grep by hand */
@@ -496,7 +498,9 @@ function nextNodeId(existing: Set<string>, title: string): string {
     if (m) max = Math.max(max, Number(m[1]))
   }
   const num = String(max + 1).padStart(2, '0')
-  const slug = slugify(title, 20)
+  const full = slugify(title, 48)
+  const cut = full.length > 20 ? full.lastIndexOf('-', 20) : -1
+  const slug = full.length <= 20 ? full : cut >= 8 ? full.slice(0, cut) : full.slice(0, 20).replace(/-+$/, '')
   let id = slug ? `n${num}-${slug}` : `n${num}`
   while (existing.has(id)) id = `n${num}-${slug ? `${slug}-` : ''}${Math.random().toString(36).slice(2, 6)}`
   return id
@@ -524,7 +528,7 @@ function applyPatch(node: ResearchNode, patch: NodePatch, all: ResearchNode[]): 
   if (s.status && NODE_STATUS_LIST.includes(s.status)) out.status = s.status
   if (typeof s.frozen === 'boolean') out.frozen = s.frozen ? true : undefined
   if (s.judgment !== undefined) {
-    const j = s.judgment == null ? '' : String(s.judgment).trim()
+    const j = s.judgment == null ? '' : cleanJudgment(String(s.judgment))
     out.judgment = j || undefined
     out.judgmentAt = j ? (s.judgmentAt || nowIso()) : undefined
   } else if (s.judgmentAt !== undefined) {
@@ -940,15 +944,17 @@ async function createNodeImpl(ctx: VaultCtx, input: CreateNodeInput): Promise<Cr
     }
   }
   const body = input.body ?? parent?.body ?? ''
+  // A derived version that copies the parent text keeps its source; a rewritten one does not.
+  const copied = parent && input.body === undefined ? parent : undefined
   const media = sanitizeMedia(input.media)
   const metadata = {
     identity: randomUUID(),
     ideasWork: work || undefined,
     derivedFrom: parent ? { id: parent.id, rev: parent.rev } : undefined,
-    sourcePath: input.sourcePath ?? parent?.extra?.sourcePath,
-    sourceAssets: input.sourceAssets ?? parent?.extra?.sourceAssets,
-    unresolved: input.unresolved ?? parent?.extra?.unresolved,
-    summary: input.summary?.trim() || parent?.extra?.summary,
+    sourcePath: input.sourcePath ?? copied?.extra?.sourcePath,
+    sourceAssets: input.sourceAssets ?? copied?.extra?.sourceAssets,
+    unresolved: input.unresolved ?? copied?.extra?.unresolved,
+    summary: input.summary?.trim() || copied?.extra?.summary,
     result: input.result?.trim() || undefined
   }
   const { alias } = await loadNodes(ctx, projectId)
@@ -967,22 +973,20 @@ async function createNodeImpl(ctx: VaultCtx, input: CreateNodeInput): Promise<Cr
   const base = anchor && occupied[anchor.id]
   const explicitPos = sanitizePosition(input.position)
   const start = explicitPos ?? (base && anchor
-    ? discussion
-      ? { x: Math.round(base.x - DISCUSSION_NODE_W - 64), y: base.y }
-      : work
-        ? { x: base.x, y: base.y + estimatedHeight(anchor) + 54 }
-        : {
-            x:
-              project.kind === 'research'
-                ? Math.round(subtreeRightEdge(project.nodes, occupied, anchor.id, collapsedSet) + 96)
-                : base.x + 420,
-            y: base.y
-          }
+    ? work
+      ? { x: base.x, y: base.y + estimatedHeight(anchor) + 54 }
+      : {
+          x:
+            project.kind === 'research'
+              ? Math.round(subtreeRightEdge(project.nodes, occupied, anchor.id, collapsedSet) + 96)
+              : base.x + 420,
+          y: base.y
+        }
     : { x: 400, y: 120 })
   const pos =
     explicitPos ??
-    (discussion
-      ? nearby(occupied, project.nodes, start, 'down', estimatedHeight({ body, media }), DISCUSSION_NODE_W, 'vertical')
+    (discussion && base && anchor
+      ? discussionSlot(occupied, project.nodes, anchor, base, estimatedHeight({ body, media }))
       : nearby(occupied, project.nodes, start, work ? 'down' : 'right', estimatedHeight({ body, media })))
   if (parent) await verifyRevision(parent.filePath, parent.rev)
   const node = await writeNode(ctx, projectId, id, {
@@ -1224,6 +1228,15 @@ function updateReview(
   if (node.extra?.decisions !== undefined && (!Array.isArray(node.extra.decisions) || log.length !== node.extra.decisions.length)) {
     throw new Error('已有 decisions 字段格式不兼容，已保留原卡 ' + node.id)
   }
+  // Rewording a judgment minutes after writing it is one decision, not two.
+  const last = log.at(-1)
+  const reword = changes.length === 1 && judgmentChanged && next.judgment && !reviewed && !note && last &&
+    last.action === '更新判断' && !last.proposals && !last.note &&
+    Date.parse(next.updatedAt) - Date.parse(last.at) < 15 * 60_000
+  if (reword) {
+    extra.decisions = [...log.slice(0, -1), { ...last, at: next.updatedAt, judgment: next.judgment }]
+    return { branchProposal, note }
+  }
   extra.decisions = [
     ...log,
     {
@@ -1263,7 +1276,9 @@ async function patchNodeInternal(
     if (!current) throw new Error('目标已删除或改名，候选稿保存在 ' + candidate)
     return { ok: false, conflict: true, current, candidate }
   }
-  if (expectedRev !== undefined && node.rev !== expectedRev) return conflict()
+  // Picking, replacing or dropping proposals refers to the list the caller saw: that stays strict.
+  const queueBound = patch.resolveProposal !== undefined || patch.dropProposal !== undefined || patch.replaceProposal !== undefined
+  if (expectedRev !== undefined && node.rev !== expectedRev && (queueBound || !sameContentSince(node, expectedRev))) return conflict()
   if (project.kind === 'research' && isIdea(node) && patch.addParents?.some((id) => isWork(nodeById(project, id)))) {
     throw new Error('工作与 Idea 之间请使用触发虚线，实线父级仅用于同轴演进')
   }
@@ -1278,7 +1293,10 @@ async function patchNodeInternal(
     }
   }
   if (patch.addPapers?.length) {
-    if (isWork(node) || (project.kind === 'research' && isDiscussion(node))) throw new Error('请把论文连到对应的 Idea')
+    if (isWork(node) || (project.kind === 'research' && isDiscussion(node))) {
+      const owner = owners(project, node).map((o) => o.id)
+      throw new Error('论文只关联 Idea' + (owner.length ? '：该节点属于 ' + owner.join('、') + '，请关联到对应 Idea，并在正文说明它与本工作的关系' : ''))
+    }
     for (const id of patch.addPapers) {
       if (!id || !await ctx.paperExists?.(id)) throw new Error('论文不存在，请先导入：' + id)
     }
@@ -1302,11 +1320,20 @@ async function patchNodeInternal(
     return { ok: true, record: emptyRecord(projectId, label), project }
   }
   trackProgress(node, next, extra)
+  const nodeChanged = !(sameContent(next, contentOf(node)) && !Object.keys(extra).length)
+  if (nodeChanged) {
+    const before = contentRev(node)
+    const prior = priorRevsOf(node)
+    if (before === contentRev({ ...next, extra: { ...node.extra, ...extra } })) {
+      extra.priorRevs = { content: before, revs: [node.rev, ...(prior?.content === before ? prior.revs : [])].slice(0, 8) }
+    } else if (node.extra?.priorRevs !== undefined) {
+      extra.priorRevs = undefined
+    }
+  }
   let after: ResearchNode
   try {
     const base = (await currentFrontmatter(node.filePath)) ?? {}
-    after = sameContent(next, contentOf(node)) && !Object.keys(extra).length
-      ? node : await writeNode(ctx, projectId, node.id, next, base, node, extra)
+    after = nodeChanged ? await writeNode(ctx, projectId, node.id, next, base, node, extra) : node
   } catch (error) {
     if (error instanceof ChangedOnDisk) return conflict()
     throw error
@@ -1426,7 +1453,7 @@ async function saveNodeImpl(
   const nextSummary = typeof node.extra?.summary === 'string' ? node.extra.summary : ''
   const curResult = typeof current?.extra?.result === 'string' ? current.extra.result : ''
   const nextResult = typeof node.extra?.result === 'string' ? node.extra.result : ''
-  if (!current || current.rev !== baseRev) {
+  if (!current || (current.rev !== baseRev && !sameContentSince(current, baseRev))) {
     const candidate = await preserveDraft(ctx, projectId, node.id, { set, expect: baseRev, summary: nextSummary, result: nextResult })
     if (!current) throw new Error('目标已删除或改名，候选稿保存在 ' + candidate)
     return { ok: false, conflict: true, current, candidate }
