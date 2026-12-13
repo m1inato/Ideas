@@ -15,6 +15,7 @@ import {
 import { dirname, isAbsolute, join } from 'node:path'
 import { isDeadEnd, nodeStatusOption } from '../shared/status'
 import { estimateTokens } from '../shared/tokens'
+import { replaceInProse } from '../shared/mdLiterals'
 import type { DecisionEntry, NodeProposal, BranchContext, PaperRecord, ProjectRecord, ResearchNode } from '../shared/types'
 
 function opinion(p: NodeProposal): string {
@@ -34,7 +35,7 @@ function decisionLine(d: DecisionEntry): string {
 
 /** Relative image / link targets mean nothing to an LLM — make them absolute paths. */
 export function absolutizeMarkdownPaths(body: string, baseDir: string): string {
-  return body.replace(/(!?\[[^\]]*\]\()([^)\s]+)((?:\s+"[^"]*")?\))/g, (m, pre: string, target: string, post: string) => {
+  return replaceInProse(body, /(!?\[[^\]]*\]\()([^)\s]+)((?:\s+"[^"]*")?\))/g, (m, pre, target, post) => {
     if (/^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(target) || isAbsolute(target)) return m
     try {
       return `${pre}${join(baseDir, decodeURIComponent(target))}${post}`
@@ -168,7 +169,7 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
   const render = (n: ResearchNode) => {
     const body = n.body.replace(/^<!-- \/?ideas-result\b.*?-->[ \t]*\r?$/gm, '')
     if (!sourceOf(n)) return absolutizeMarkdownPaths(body, project.dirPath)
-    const mapped = body.replace(/(!?\[[^\]]*\]\()([^\s)]+)/g, (all, pre, path) => {
+    const mapped = replaceInProse(body, /(!?\[[^\]]*\]\()([^\s)]+)/g, (all, pre, path) => {
       let decoded = path
       try { decoded = decodeURIComponent(path) } catch { return all }
       const assets = n.extra?.sourceAssets

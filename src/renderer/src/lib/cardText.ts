@@ -1,4 +1,5 @@
 import { isWork, workResult } from '../../../shared/research'
+import { replaceInProse } from '../../../shared/mdLiterals'
 import type { ResearchNode } from '../../../shared/types'
 
 export type CardTextBlock =
@@ -9,9 +10,8 @@ export type CardTextBlock =
 
 /** Plain text of one Markdown line: keeps the words, drops the syntax. */
 export function stripInline(s: string): string {
-  return s
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  const links = replaceInProse(replaceInProse(s, /!\[[^\]]*\]\([^)]*\)/g, () => ''), /\[([^\]]+)\]\([^)]*\)/g, (_, text) => text)
+  return links
     .replace(/<\/?[a-zA-Z][\w-]*(?:\s+[^<>]*)?\/?>/g, '')
     .replace(/(\*\*|__)(.+?)\1/g, '$2')
     .replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, '$1$2')
