@@ -23,34 +23,31 @@ import type {
   ProjectKind,
   ProjectRecord,
   ProjectStatus,
+  PromptRecord,
   RepoRef,
   ResearchNode,
   RevertResult,
   SaveNodeResult,
   SavePaperIdeaInput,
   SavePaperResult,
-  StylePreset,
+  SavePromptInput,
   ThemeMode
 } from '../shared/types'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> => ipcRenderer.invoke(channel, ...args) as Promise<T>
 
 const themeArg = process.argv.find((a) => a.startsWith('--ideas-theme='))
-const initialTheme = (themeArg ? themeArg.slice('--ideas-theme='.length) : 'dark') as 'dark' | 'light' | 'sepia'
-const styleArg = process.argv.find((a) => a.startsWith('--ideas-style='))
-const initialStyle = (styleArg ? styleArg.slice('--ideas-style='.length) : 'classic') as StylePreset
+const initialTheme = (themeArg && themeArg.slice('--ideas-theme='.length) === 'dark' ? 'dark' : 'sepia') as ThemeMode
 
 export const ideasApi = {
-  /** Theme & visual style resolved by the main process before the first paint (no flash) */
+  /** Theme resolved by the main process before the first paint (no flash) */
   initialTheme,
-  initialStyle,
 
   agentPaths: () => invoke<{ cli: string; skill: string }>('agent:paths'),
 
   // Settings
   getSettings: () => invoke<AppSettings>('settings:get'),
   setTheme: (theme: ThemeMode) => invoke<AppSettings>('settings:setTheme', theme),
-  setStyle: (style: StylePreset) => invoke<AppSettings>('settings:setStyle', style),
   setShowCardMedia: (value: boolean) => invoke<AppSettings>('settings:setShowCardMedia', value),
   pickVault: () => invoke<AppSettings | null>('settings:pickVault'),
   pickShiori: () => invoke<AppSettings | null>('settings:pickShiori'),
@@ -82,6 +79,11 @@ export const ideasApi = {
   patchPaper: (paperId: string, patch: PaperPatch) => invoke<PaperRecord>('papers:patch', paperId, patch),
   importArxiv: (raw: string) => invoke<ImportPaperResult>('papers:importArxiv', raw),
   importPdf: (bytes: Uint8Array, fileName: string) => invoke<ImportPaperResult>('papers:importPdf', bytes, fileName),
+
+  // Prompts / Skills board
+  listPrompts: () => invoke<PromptRecord[]>('prompts:list'),
+  savePrompt: (input: SavePromptInput) => invoke<PromptRecord>('prompts:save', input),
+  deletePrompt: (id: string) => invoke<boolean>('prompts:delete', id),
 
   // Projects
   listProjects: () => invoke<ProjectRecord[]>('projects:list'),

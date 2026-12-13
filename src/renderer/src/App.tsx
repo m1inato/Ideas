@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ClipboardCopy, FolderOpen, Moon, Palette, PanelRight, Search, Settings, Sun, X } from 'lucide-react'
-import { nearby } from '../../shared/layout'
+import { ArrowLeft, ClipboardCopy, FolderOpen, Moon, PanelRight, Search, Settings, Sun, X } from 'lucide-react'
+import { MINDMAP_BRANCH_W, MINDMAP_NODE_H, nearby, nearbyMindmap } from '../../shared/layout'
 import { isDiscussion, isWork, owners } from '../../shared/research'
 import { formatTokens } from '../../shared/tokens'
 import type {
@@ -19,10 +19,11 @@ import type {
   ProjectKind,
   ProjectRecord,
   ProjectStatus,
+  PromptRecord,
   RepoRef,
   ResearchNode,
   SavePaperIdeaInput,
-  StylePreset,
+  SavePromptInput,
   ThemeMode
 } from '../../shared/types'
 import { CanvasView } from './components/CanvasView'
@@ -35,23 +36,8 @@ import { errMsg, extOf, fileBytes, imageExt, isImageFile, isPdfFile, isVideoFile
 
 const SIDEBAR_WIDTH_KEY = 'ideas.gitSidebarWidth'
 
-function resolveTheme(theme: ThemeMode): 'dark' | 'light' | 'sepia' {
-  if (theme !== 'system') return theme
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
-
-const STYLE_LABELS: Record<StylePreset, string> = {
-  classic: '经典极简',
-  journal: '纸墨手账',
-  archive1999: '1999 档案'
-}
-
 function applyTheme(theme: ThemeMode): void {
-  document.documentElement.dataset.theme = resolveTheme(theme)
-}
-
-function applyStyle(style: StylePreset): void {
-  document.documentElement.dataset.style = style
+  document.documentElement.dataset.theme = theme
 }
 
 function readStoredWidth(): number {
@@ -70,6 +56,8 @@ export const App: React.FC = () => {
   const [view, setView] = useState<MainViewMode>('papers')
   const [papers, setPapers] = useState<PaperRecord[]>([])
   const paperEpoch = useRef(0)
+  const [prompts, setPrompts] = useState<PromptRecord[]>([])
+  const promptEpoch = useRef(0)
   const [projects, setProjects] = useState<ProjectRecord[]>([])
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
@@ -176,11 +164,16 @@ export const App: React.FC = () => {
 
   const reloadAll = useCallback(async () => {
     try {
-      const [s, paperList, projectList] = await Promise.all([window.ideas.getSettings(), window.ideas.listPapers(), window.ideas.listProjects()])
+      const [s, paperList, promptList, projectList] = await Promise.all([
+        window.ideas.getSettings(),
+        window.ideas.listPapers(),
+        window.ideas.listPrompts(),
+        window.ideas.listProjects()
+      ])
       setSettings(s)
       applyTheme(s.theme)
-      applyStyle(s.style)
       setPapers(paperList)
+      setPrompts(promptList)
       setProjects(projectList)
       setActiveProjectId((prev) => (prev && projectList.some((p) => p.id === prev) ? prev : projectList[0]?.id || null))
       void refreshVaultGit()
@@ -196,15 +189,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     void reloadGit()
   }, [reloadGit])
-
-  // Follow macOS appearance changes when the theme is "system"
-  useEffect(() => {
-    if (settings?.theme !== 'system') return
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = (): void => applyTheme('system')
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [settings?.theme])
 
   const reloadGitRef = useRef(reloadGit)
   reloadGitRef.current = reloadGit
@@ -232,6 +216,11 @@ export const App: React.FC = () => {
           const papers = await readLatest(() => window.ideas.listPapers(), paperEpoch)
           if (disposed) return
           setPapers(papers)
+        }
+        if (change.prompts) {
+          const promptList = await readLatest(() => window.ideas.listPrompts(), promptEpoch)
+          if (disposed) return
+          setPrompts(promptList)
         }
         if (change.projects === 'all') {
           const list = await readLatest(() => window.ideas.listProjects())
@@ -339,6 +328,69 @@ export const App: React.FC = () => {
 
   const canUndo = Boolean(activeProject && (historyRef.current[activeProject.id]?.past.length || 0) > 0)
   const canRedo = Boolean(activeProject && (historyRef.current[activeProject.id]?.future.length || 0) > 0)
+
+  // ---------------------------------------------------------------- prompts
+  const handleSavePrompt = useCallback(
+    async (input: SavePromptInput): Promise<PromptRecord | null> => {
+      try {
+        promptEpoch.current++
+        const saved = await window.ideas.savePrompt(input)
+        setPrompts((prev) => {
+          const next = [saved, ...prev.filter((p) => p.id !== saved.id)]
+          next.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt) || a.title.localeCompare(b.title, 'zh'))
+          return next
+        })
+        void refreshVaultGit()
+        return saved
+      } catch (err) {
+        fail(err, '保存提示词失败')
+        return null
+      }
+    },
+    [fail, refreshVaultGit]
+  )
+
+  const handleDeletePrompt = useCallback(
+    async (prompt: PromptRecord): Promise<void> => {
+      const choice = await window.ideas.confirm({
+        type: 'warning',
+        message: `删除「${prompt.title}」？`,
+        detail: '该提示词文件会移到系统废纸篓，可从废纸篓恢复。',
+        buttons: ['移到废纸篓', '取消'],
+        defaultId: 1,
+        cancelId: 1
+      })
+      if (choice !== 0) return
+      try {
+        promptEpoch.current++
+        await window.ideas.deletePrompt(prompt.id)
+        setPrompts((prev) => prev.filter((p) => p.id !== prompt.id))
+        showToast('已移到废纸篓')
+        void refreshVaultGit()
+      } catch (err) {
+        fail(err, '删除失败')
+      }
+    },
+    [fail, showToast, refreshVaultGit]
+  )
+
+  const handleCopyPromptById = useCallback(
+    (promptId: string) => {
+      const target = prompts.find((p) => p.id === promptId)
+      if (!target) return
+      const text = target.body.trim() || (target.sourcePath ?? '').trim()
+      if (!text) {
+        setView('papers')
+        showToast(`「${target.title}」暂无正文`)
+        return
+      }
+      void window.ideas
+        .copyText(text)
+        .then(() => showToast(`已复制「${target.title}」`))
+        .catch((err) => fail(err, '复制失败'))
+    },
+    [prompts, showToast, fail]
+  )
 
   // ---------------------------------------------------------------- projects
   const handleCreateProject = useCallback(
@@ -450,9 +502,18 @@ export const App: React.FC = () => {
 
   const childPosition = useCallback(
     (parent: ResearchNode): CanvasNodePosition => {
-      if (!activeProject) return { x: 100, y: 160 }
-      const parentPos = activeProject.canvas.positions[parent.id] || { x: 100, y: 160 }
-      const siblingCount = activeProject.nodes.filter((n) => n.parents.includes(parent.id)).length
+      if (!activeProject) return { x: 120, y: 160 }
+      const parentPos = activeProject.canvas.positions[parent.id] || { x: 120, y: 160 }
+      const siblings = activeProject.nodes.filter((n) => n.parents.includes(parent.id))
+      if (activeProject.kind === 'mindmap') {
+        const lastSib = siblings[siblings.length - 1]
+        const lastPos = lastSib ? activeProject.canvas.positions[lastSib.id] : undefined
+        const start = lastPos
+          ? { x: lastPos.x, y: lastPos.y + MINDMAP_NODE_H + 20 }
+          : { x: parentPos.x + MINDMAP_BRANCH_W + 72, y: parentPos.y }
+        return nearbyMindmap(activeProject.canvas.positions, start)
+      }
+      const siblingCount = siblings.length
       return (activeProject.canvas.direction || 'LR') === 'LR'
         ? { x: parentPos.x + 420, y: parentPos.y + siblingCount * 250 - (siblingCount > 0 ? 40 : 0) }
         : { x: parentPos.x + siblingCount * 390, y: parentPos.y + 280 }
@@ -541,19 +602,24 @@ export const App: React.FC = () => {
       if (!activeProject) return
       const nodePos = activeProject.canvas.positions[node.id] || { x: 120, y: 160 }
       const research = activeProject.kind === 'research'
-      const verticalStack = research ? !isWork(node) : (activeProject.canvas.direction || 'LR') === 'LR'
-      const start = verticalStack ? { x: nodePos.x, y: nodePos.y + 250 } : { x: nodePos.x + 416, y: nodePos.y }
-      const position = nearby(
-        activeProject.canvas.positions,
-        activeProject.nodes,
-        start,
-        verticalStack ? 'down' : 'right',
-        190,
-        undefined,
-        verticalStack ? 'vertical' : 'horizontal'
-      )
+      let position: CanvasNodePosition
+      if (!research) {
+        position = nearbyMindmap(activeProject.canvas.positions, { x: nodePos.x, y: nodePos.y + MINDMAP_NODE_H + 20 })
+      } else {
+        const verticalStack = !isWork(node)
+        const start = verticalStack ? { x: nodePos.x, y: nodePos.y + 250 } : { x: nodePos.x + 416, y: nodePos.y }
+        position = nearby(
+          activeProject.canvas.positions,
+          activeProject.nodes,
+          start,
+          verticalStack ? 'down' : 'right',
+          190,
+          undefined,
+          verticalStack ? 'vertical' : 'horizontal'
+        )
+      }
       await createNode({
-        title: !research ? '同级节点' : isWork(node) ? '平行工作' : '新想法',
+        title: !research ? '新主题' : isWork(node) ? '平行工作' : '新想法',
         type: node.type,
         parents: research && !isWork(node) ? [] : [...node.parents],
         papers: isWork(node) ? [] : [...node.papers],
@@ -940,24 +1006,10 @@ export const App: React.FC = () => {
     applyTheme(next.theme)
   }
 
-  const cycleTheme = (): void => {
+  const toggleTheme = (): void => {
     if (!settings) return
-    const order: ThemeMode[] = ['dark', 'light', 'sepia', 'system']
-    void setTheme(order[(order.indexOf(settings.theme) + 1) % order.length])
-  }
-
-  const setStyle = async (style: StylePreset): Promise<void> => {
-    const next = await window.ideas.setStyle(style)
-    setSettings(next)
-    applyStyle(next.style)
-  }
-
-  const cycleStyle = (): void => {
-    if (!settings) return
-    const order: StylePreset[] = ['classic', 'journal', 'archive1999']
-    const next = order[(order.indexOf(settings.style) + 1) % order.length]
-    void setStyle(next)
-    showToast(`视觉风格：${STYLE_LABELS[next]}`)
+    const next: ThemeMode = settings.theme === 'dark' ? 'sepia' : 'dark'
+    void setTheme(next)
   }
 
   const changeVault = async (): Promise<void> => {
@@ -1167,21 +1219,11 @@ export const App: React.FC = () => {
             className="toolbar-icon-btn"
             onClick={(e) => {
               e.currentTarget.blur()
-              cycleStyle()
+              toggleTheme()
             }}
-            title={`切换视觉风格（当前：${settings ? STYLE_LABELS[settings.style] : ''}）`}
+            title={settings?.theme === 'dark' ? '切换到护眼模式' : '切换到深色模式'}
           >
-            <Palette size={15} />
-          </button>
-          <button
-            className="toolbar-icon-btn"
-            onClick={(e) => {
-              e.currentTarget.blur()
-              cycleTheme()
-            }}
-            title={`切换明暗配色（当前：${settings?.theme ?? ''}）`}
-          >
-            {settings && resolveTheme(settings.theme) === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
+            {settings?.theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
           </button>
           <button
             className="toolbar-icon-btn"
@@ -1201,6 +1243,7 @@ export const App: React.FC = () => {
           <IdeaTableView
             projects={projects}
             papers={papers}
+            prompts={prompts}
             activeProjectId={activeProject?.id || null}
             onOpenProjectCanvas={openProjectCanvas}
             onCreateProject={handleCreateProject}
@@ -1210,6 +1253,8 @@ export const App: React.FC = () => {
             onOpenPaper={setOpenPaperId}
             onTurnPaperIntoProject={handleTurnPaperIntoProject}
             onImportArxiv={handleImportArxiv}
+            onSavePrompt={handleSavePrompt}
+            onDeletePrompt={handleDeletePrompt}
             onToast={showToast}
           />
         )}
@@ -1330,6 +1375,7 @@ export const App: React.FC = () => {
         <GlobalSearch
           projects={projects}
           papers={papers}
+          prompts={prompts}
           onClose={() => setShowSearch(false)}
           onOpenProject={openProjectCanvas}
           onOpenNode={(projectId, nodeId) => {
@@ -1339,6 +1385,7 @@ export const App: React.FC = () => {
             setFocusNode({ nodeId, nonce: Date.now() })
           }}
           onOpenPaper={setOpenPaperId}
+          onCopyPrompt={handleCopyPromptById}
         />
       )}
 
@@ -1397,30 +1444,12 @@ export const App: React.FC = () => {
                 <button className="btn btn-secondary btn-xs" onClick={() => void copyHandoff()}>复制给 Agent 的接手说明</button>
               </div>
               <div className="field-group">
-                <label>视觉风格</label>
+                <label>外观模式</label>
                 <div className="segmented-control full">
                   {(
                     [
-                      ['classic', '经典极简'],
-                      ['journal', '纸墨手账'],
-                      ['archive1999', '1999 档案']
-                    ] as const
-                  ).map(([preset, label]) => (
-                    <button key={preset} className={`seg-btn ${settings.style === preset ? 'active' : ''}`} onClick={() => void setStyle(preset)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="field-group">
-                <label>明暗配色</label>
-                <div className="segmented-control full">
-                  {(
-                    [
-                      ['dark', '深色'],
-                      ['light', '浅色'],
                       ['sepia', '护眼'],
-                      ['system', '跟随系统']
+                      ['dark', '深色']
                     ] as const
                   ).map(([mode, label]) => (
                     <button key={mode} className={`seg-btn ${settings.theme === mode ? 'active' : ''}`} onClick={() => void setTheme(mode)}>

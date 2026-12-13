@@ -1,26 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, CircleDot, GitFork, Search } from 'lucide-react'
-import type { PaperRecord, ProjectRecord } from '../../../shared/types'
+import { BookOpen, CircleDot, GitFork, Search, Sparkles } from 'lucide-react'
+import type { PaperRecord, ProjectRecord, PromptRecord } from '../../../shared/types'
 import { buildSearchDocs, createSearchIndex, searchIndex, type SearchHit } from '../lib/search'
 
 interface GlobalSearchProps {
   projects: ProjectRecord[]
   papers: PaperRecord[]
+  prompts: PromptRecord[]
   onOpenProject: (projectId: string) => void
   onOpenNode: (projectId: string, nodeId: string) => void
   onOpenPaper: (paperId: string) => void
+  onCopyPrompt: (promptId: string) => void
   onClose: () => void
 }
 
-const KIND_LABEL: Record<SearchHit['kind'], string> = { project: '课题', node: '节点', paper: '论文' }
+const KIND_LABEL: Record<SearchHit['kind'], string> = { project: '课题', node: '节点', paper: '论文', prompt: '提示词' }
 
-/** ⌘P — full-text search across projects, canvas nodes (title + body) and paper notes. */
-export const GlobalSearch: React.FC<GlobalSearchProps> = ({ projects, papers, onOpenProject, onOpenNode, onOpenPaper, onClose }) => {
+/** ⌘P — full-text search across projects, canvas nodes (title + body), paper notes and prompts. */
+export const GlobalSearch: React.FC<GlobalSearchProps> = ({ projects, papers, prompts, onOpenProject, onOpenNode, onOpenPaper, onCopyPrompt, onClose }) => {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const index = useMemo(() => createSearchIndex(buildSearchDocs(projects, papers)), [projects, papers])
+  const index = useMemo(() => createSearchIndex(buildSearchDocs(projects, papers, prompts)), [projects, papers, prompts])
   const hits = useMemo(() => searchIndex(index, query), [index, query])
 
   useEffect(() => setActive(0), [query])
@@ -34,6 +36,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({ projects, papers, on
     if (hit.kind === 'project') onOpenProject(hit.targetId)
     else if (hit.kind === 'node' && hit.projectId) onOpenNode(hit.projectId, hit.targetId)
     else if (hit.kind === 'paper') onOpenPaper(hit.targetId)
+    else if (hit.kind === 'prompt') onCopyPrompt(hit.targetId)
   }
 
   const latestRef = useRef({ hits, active, open, onClose })
@@ -87,7 +90,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({ projects, papers, on
                 onClick={() => open(h)}
               >
                 <span title={KIND_LABEL[h.kind]} aria-label={KIND_LABEL[h.kind]} className={`gs-kind kind-${h.kind}`}>
-                  {h.kind === 'project' ? <GitFork size={12} /> : h.kind === 'node' ? <CircleDot size={12} /> : <BookOpen size={12} />}
+                  {h.kind === 'project' ? <GitFork size={12} /> : h.kind === 'node' ? <CircleDot size={12} /> : h.kind === 'prompt' ? <Sparkles size={12} /> : <BookOpen size={12} />}
                 </span>
                 <span className="gs-title truncate">{h.title}</span>
                 <span className="gs-sub truncate">{h.subtitle}</span>

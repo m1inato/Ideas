@@ -787,10 +787,7 @@ async function createProjectImpl(
         papers: [...papers],
         metrics: [],
         media: [],
-        body:
-          kind === 'mindmap'
-            ? '按 Tab 快速向外发散子节点，按 Enter 新增同级节点，双击任意节点写详细笔记与公式。'
-            : coreIdea,
+        body: kind === 'mindmap' ? '' : coreIdea,
         createdAt: now,
         updatedAt: now
       },

@@ -8,6 +8,10 @@ export const DISCUSSION_NODE_W = 276
 export const RESEARCH_NODE_H = 220
 export const PAPER_NODE_W = 248
 export const PAPER_NODE_H = 112
+export const MINDMAP_ROOT_W = 216
+export const MINDMAP_BRANCH_W = 192
+export const MINDMAP_LEAF_W = 172
+export const MINDMAP_NODE_H = 44
 
 export function nodeWidth(n: ResearchNode): number {
   if (isDiscussion(n)) return DISCUSSION_NODE_W
@@ -415,6 +419,200 @@ export function computeAutoLayout(
   }
 
   return positions
+}
+
+/**
+ * Compute node depths and top-level branch indices for a mindmap tree.
+ * Depth 0 = root, depth 1 = main branch, depth >= 2 = subtopic/leaf.
+ */
+export function computeMindmapMeta(nodes: ResearchNode[]): {
+  depths: Map<string, number>
+  branchIndex: Map<string, number>
+} {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const children = new Map<string, ResearchNode[]>()
+  const roots: ResearchNode[] = []
+  for (const n of nodes) {
+    const pid = n.parents.find((p) => p !== n.id && byId.has(p))
+    if (pid) children.set(pid, [...(children.get(pid) ?? []), n])
+    else roots.push(n)
+  }
+
+  const depths = new Map<string, number>()
+  const branchIndex = new Map<string, number>()
+  let topBranchSeq = 0
+
+  const walk = (n: ResearchNode, depth: number, branch: number): void => {
+    if (depths.has(n.id)) return
+    depths.set(n.id, depth)
+    branchIndex.set(n.id, branch)
+    const kids = children.get(n.id) ?? []
+    for (const kid of kids) {
+      const nextBranch = depth === 0 ? topBranchSeq++ : branch
+      walk(kid, depth + 1, nextBranch)
+    }
+  }
+
+  for (const r of roots) walk(r, 0, -1)
+  for (const n of nodes) {
+    if (!depths.has(n.id)) walk(n, 0, -1)
+  }
+
+  return { depths, branchIndex }
+}
+
+/**
+ * Compact tidy horizontal mindmap tree layout (left root -> right branches).
+ * Vertically centers each parent beside its children subtree and keeps pinned papers on the left rail.
+ */
+export function computeMindmapLayout(
+  nodes: ResearchNode[],
+  pinnedPaperIds: string[],
+  widthOf?: (n: ResearchNode, depth: number) => number,
+  heightOf?: (n: ResearchNode, depth: number) => number,
+  collapsedIds: Set<string> = new Set()
+): Record<string, CanvasNodePosition> {
+  const positions: Record<string, CanvasNodePosition> = {}
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const children = new Map<string, ResearchNode[]>()
+  const roots: ResearchNode[] = []
+
+  for (const n of nodes) {
+    const pid = n.parents.find((p) => p !== n.id && byId.has(p))
+    if (pid) children.set(pid, [...(children.get(pid) ?? []), n])
+    else roots.push(n)
+  }
+
+  const { depths } = computeMindmapMeta(nodes)
+  const getW = (n: ResearchNode): number => {
+    const d = depths.get(n.id) ?? 0
+    if (widthOf) return widthOf(n, d)
+    return d === 0 ? MINDMAP_ROOT_W : d === 1 ? MINDMAP_BRANCH_W : MINDMAP_LEAF_W
+  }
+  const getH = (n: ResearchNode): number => {
+    const d = depths.get(n.id) ?? 0
+    if (heightOf) return heightOf(n, d)
+    return d === 0 ? 52 : d === 1 ? 44 : 38
+  }
+
+  const GAP_Y = 20
+  const ROOT_GAP_Y = 56
+  const GAP_X_ROOT = 84
+  const GAP_X = 64
+
+  const subtreeH = new Map<string, number>()
+  const measuring = new Set<string>()
+  const measure = (id: string): number => {
+    if (subtreeH.has(id)) return subtreeH.get(id)!
+    const n = byId.get(id)
+    if (!n || measuring.has(id)) return MINDMAP_NODE_H
+    measuring.add(id)
+    const ownH = getH(n)
+    const kids = collapsedIds.has(id) ? [] : (children.get(id) ?? [])
+    if (kids.length === 0) {
+      subtreeH.set(id, ownH)
+      return ownH
+    }
+    let total = 0
+    for (let i = 0; i < kids.length; i++) {
+      if (i > 0) total += GAP_Y
+      total += measure(kids[i].id)
+    }
+    const h = Math.max(ownH, total)
+    subtreeH.set(id, h)
+    return h
+  }
+
+  const placed = new Set<string>()
+  const place = (n: ResearchNode, x: number, topY: number): void => {
+    if (placed.has(n.id)) return
+    placed.add(n.id)
+    const d = depths.get(n.id) ?? 0
+    const ownW = getW(n)
+    const ownH = getH(n)
+    const span = measure(n.id)
+    positions[n.id] = { x: Math.round(x), y: Math.round(topY + (span - ownH) / 2) }
+
+    const kids = collapsedIds.has(n.id) ? [] : (children.get(n.id) ?? [])
+    if (kids.length === 0) return
+
+    let kidsTotal = 0
+    for (let i = 0; i < kids.length; i++) {
+      if (i > 0) kidsTotal += GAP_Y
+      kidsTotal += measure(kids[i].id)
+    }
+    let curY = topY + (span - kidsTotal) / 2
+    const nextX = x + ownW + (d === 0 ? GAP_X_ROOT : GAP_X)
+    for (const kid of kids) {
+      const kh = measure(kid.id)
+      place(kid, nextX, curY)
+      curY += kh + GAP_Y
+    }
+  }
+
+  const startX = pinnedPaperIds.length > 0 ? 380 : 120
+  let curRootY = 96
+  for (const r of roots) {
+    const h = measure(r.id)
+    place(r, startX, curRootY)
+    curRootY += h + ROOT_GAP_Y
+  }
+  for (const n of nodes) {
+    if (!placed.has(n.id)) {
+      const h = measure(n.id)
+      place(n, startX, curRootY)
+      curRootY += h + ROOT_GAP_Y
+    }
+  }
+
+  // Pinned papers in a tidy left rail aligned with their first citing node
+  const uniquePapers = Array.from(new Set(pinnedPaperIds))
+  if (uniquePapers.length > 0) {
+    const paperX = startX - PAPER_NODE_W - 88
+    const paperTargets = uniquePapers.map((pid, idx) => {
+      const citing = nodes.find((n) => n.papers.includes(pid) && positions[n.id])
+      return { pid, idx, wantY: citing ? positions[citing.id].y - 24 : 96 + idx * (PAPER_NODE_H + 24) }
+    })
+    paperTargets.sort((a, b) => a.wantY - b.wantY || a.idx - b.idx)
+    let nextY = -Infinity
+    for (const item of paperTargets) {
+      const y = Math.max(item.wantY, nextY)
+      positions[`paper:${item.pid}`] = { x: Math.round(paperX), y: Math.round(y) }
+      nextY = y + PAPER_NODE_H + 24
+    }
+  }
+
+  return positions
+}
+
+/** Find a compact non-overlapping slot for a newly added mindmap node. */
+export function nearbyMindmap(
+  positions: Record<string, CanvasNodePosition>,
+  start: CanvasNodePosition,
+  width = MINDMAP_BRANCH_W,
+  height = MINDMAP_NODE_H
+): CanvasNodePosition {
+  const occupied = Object.entries(positions).map(([id, pos]) => ({
+    ...pos,
+    width: id.startsWith('paper:') ? PAPER_NODE_W : width,
+    height: id.startsWith('paper:') ? PAPER_NODE_H : height
+  }))
+  const free = (p: CanvasNodePosition) =>
+    !occupied.some(
+      (r) =>
+        p.x < r.x + r.width + 16 &&
+        p.x + width + 16 > r.x &&
+        p.y < r.y + r.height + 14 &&
+        p.y + height + 14 > r.y
+    )
+  const stepY = height + 20
+  for (let step = 0; step <= 20; step++) {
+    for (const sign of step === 0 ? [1] : [1, -1]) {
+      const candidate = { x: Math.round(start.x), y: Math.round(start.y + step * sign * stepY) }
+      if (free(candidate)) return candidate
+    }
+  }
+  return { x: Math.round(start.x), y: Math.round(start.y + stepY) }
 }
 
 /** Preserve saved and implicit positions. Only explicit auto-layout moves existing cards. */

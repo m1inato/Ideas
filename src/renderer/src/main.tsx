@@ -10,9 +10,8 @@ import { App } from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { installDropGuard, installGlobalLinkHandler } from './lib/links'
 
-// Theme & visual style resolved by the main process — applied before the first React render (no flash)
+// Theme resolved by the main process — applied before the first React render (no flash)
 document.documentElement.dataset.theme = window.ideas.initialTheme
-document.documentElement.dataset.style = window.ideas.initialStyle
 installGlobalLinkHandler()
 installDropGuard()
 

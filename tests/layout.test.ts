@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { computeAncestorPath, computeResearchLayout, nearby, RESEARCH_NODE_W } from '../src/shared/layout'
+import {
+  computeAncestorPath,
+  computeMindmapLayout,
+  computeMindmapMeta,
+  computeResearchLayout,
+  nearby,
+  nearbyMindmap,
+  RESEARCH_NODE_W
+} from '../src/shared/layout'
 import type { ResearchNode } from '../src/shared/types'
 
 const stub = (id: string, overrides: Partial<ResearchNode> = {}): ResearchNode => ({
@@ -89,5 +97,46 @@ describe('2D research layout (Scheme 3)', () => {
     const solidOnly = computeAncestorPath(nodes, 'idea2', false)
     expect(solidOnly.ancestorIds.has('w2')).toBe(false)
     expect(solidOnly.ancestorEdgeIds.has('trigger:w2->idea2')).toBe(false)
+  })
+})
+
+describe('mindmap tidy tree layout', () => {
+  const treeNodes = (): ResearchNode[] => [
+    stub('root', { type: 'milestone', papers: ['p1'] }),
+    stub('b1', { type: 'hypothesis', parents: ['root'] }),
+    stub('b2', { type: 'hypothesis', parents: ['root'] }),
+    stub('l1', { type: 'hypothesis', parents: ['b1'] }),
+    stub('l2', { type: 'hypothesis', parents: ['b1'] })
+  ]
+
+  it('computes depths and distinct top-level branch indices', () => {
+    const { depths, branchIndex } = computeMindmapMeta(treeNodes())
+    expect(depths.get('root')).toBe(0)
+    expect(depths.get('b1')).toBe(1)
+    expect(depths.get('b2')).toBe(1)
+    expect(depths.get('l1')).toBe(2)
+    expect(branchIndex.get('b1')).toBe(0)
+    expect(branchIndex.get('l1')).toBe(0)
+    expect(branchIndex.get('b2')).toBe(1)
+  })
+
+  it('places root left of branches, branches left of leaves, and papers on the left rail', () => {
+    const pos = computeMindmapLayout(treeNodes(), ['p1'])
+    expect(pos['paper:p1'].x).toBeLessThan(pos.root.x)
+    expect(pos.b1.x).toBeGreaterThan(pos.root.x)
+    expect(pos.b2.x).toBe(pos.b1.x)
+    expect(pos.l1.x).toBeGreaterThan(pos.b1.x)
+    expect(pos.l2.y).toBeGreaterThan(pos.l1.y)
+    expect(pos.b2.y).toBeGreaterThan(pos.l2.y)
+    // Root sits vertically between its top and bottom branches
+    expect(pos.root.y).toBeGreaterThan(pos.b1.y)
+    expect(pos.root.y).toBeLessThan(pos.b2.y)
+  })
+
+  it('finds compact non-overlapping sibling slots via nearbyMindmap', () => {
+    const occupied = { a: { x: 300, y: 120 }, b: { x: 300, y: 184 } }
+    const slot = nearbyMindmap(occupied, { x: 300, y: 184 })
+    expect(slot.x).toBe(300)
+    expect(slot.y).toBeGreaterThan(184)
   })
 })

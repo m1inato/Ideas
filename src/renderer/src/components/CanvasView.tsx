@@ -25,6 +25,7 @@ import {
   ClipboardPaste,
   Copy,
   Download,
+  FileText,
   GitBranch,
   GitFork,
   Group,
@@ -61,8 +62,12 @@ import { firstParagraph, cardPreview } from '../lib/cardText'
 import { hasFiles } from '../lib/files'
 import {
   computeAncestorPath,
-  computeAutoLayout,
+  computeMindmapLayout,
+  computeMindmapMeta,
   computeResearchLayout,
+  MINDMAP_BRANCH_W,
+  MINDMAP_LEAF_W,
+  MINDMAP_ROOT_W,
   PAPER_NODE_H,
   PAPER_NODE_W,
   RESEARCH_NODE_H,
@@ -74,6 +79,8 @@ import { MetricChips } from './MetricChips'
 
 interface ResearchCardData extends Record<string, unknown> {
   research: boolean
+  depth?: number
+  branchIndex?: number
   node: ResearchNode
   isInLineage: boolean
   hasFocus: boolean
@@ -198,6 +205,147 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ id, dat
   const work = data.research && isWork(node)
   const isMain = !work && !discussion && node.parents.length === 0
   const isIdeaCard = data.research && !work && !discussion
+
+  if (!data.research) {
+    const depth = data.depth ?? 0
+    const tier = depth === 0 ? 0 : depth === 1 ? 1 : 2
+    const bIdx = typeof data.branchIndex === 'number' && data.branchIndex >= 0 ? data.branchIndex % 5 : 0
+    const hasNote = Boolean(node.body.trim() || media.length > 0)
+    const hasPapers = node.papers.length > 0
+    return (
+      <div
+        className={[
+          'mindmap-node',
+          `depth-${tier}`,
+          tier > 0 ? `branch-${bIdx}` : '',
+          selected ? 'is-selected' : '',
+          hasFocus && !isInLineage ? 'is-dimmed' : ''
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          if (!isInlineEditing) onEdit(node.id)
+        }}
+      >
+        <Handle id="in" type="target" position={Position.Left} isConnectableStart={false} className="rf-handle target-handle" />
+        <div className="mindmap-node-row">
+          {isInlineEditing ? (
+            <input
+              ref={inputRef}
+              className="calm-inline-title-input mindmap-inline-input nodrag nowheel"
+              value={titleDraft}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => commitOnce(titleDraft)}
+              onKeyDown={(e) => {
+                e.stopPropagation()
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  commitOnce(titleDraft)
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  committedRef.current = true
+                  setTitleDraft(node.title)
+                  onCancelInlineTitle()
+                }
+              }}
+            />
+          ) : (
+            <div className="mindmap-node-title" title={node.title}>
+              {node.title}
+            </div>
+          )}
+          {!isInlineEditing && (hasNote || hasPapers) && (
+            <div className="mindmap-node-icons nodrag">
+              {hasNote && (
+                <button
+                  className="mindmap-icon-pill"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onEdit(node.id)
+                  }}
+                  title="查看 / 编辑笔记与公式 (Space)"
+                >
+                  <FileText size={11} />
+                </button>
+              )}
+              {hasPapers && (
+                <button
+                  className="mindmap-icon-pill"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onEdit(node.id)
+                  }}
+                  title={`已关联 ${node.papers.length} 篇论文`}
+                >
+                  <BookOpen size={11} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="mindmap-node-hover nodrag">
+          {hasChildren && (
+            <button
+              className="rf-action-btn"
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggleCollapse(node.id)
+              }}
+              title={isCollapsed ? '展开子节点' : '折叠子节点'}
+            >
+              {isCollapsed ? <Plus size={11} /> : <Minus size={11} />}
+            </button>
+          )}
+          <button
+            className="rf-action-btn"
+            onClick={(e) => {
+              e.stopPropagation()
+              onFork(node)
+            }}
+            title="新建子节点 (Tab)"
+          >
+            <Plus size={11} />
+          </button>
+          <button
+            className="rf-action-btn"
+            onClick={(e) => {
+              e.stopPropagation()
+              onEdit(node.id)
+            }}
+            title="打开笔记 (Space)"
+          >
+            <Pencil size={11} />
+          </button>
+        </div>
+
+        {isCollapsed && hiddenDescendantCount > 0 && (
+          <button
+            className="collapse-count-badge dir-LR mindmap-collapse-badge nodrag"
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleCollapse(node.id)
+            }}
+            title={`展开已折叠的 ${hiddenDescendantCount} 个子节点`}
+          >
+            +{hiddenDescendantCount}
+          </button>
+        )}
+
+        <Handle
+          id="idea"
+          type="source"
+          position={Position.Right}
+          className="rf-handle subtle-handle source-handle mindmap-source-handle"
+          title="拖出新分支或连线到已有节点"
+        />
+      </div>
+    )
+  }
 
   return (
     <div
@@ -652,13 +800,24 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     () => new Map(project.nodes.map((n) => [n.id, cardMediaItems(n, project.dirPath)])),
     [project.nodes, project.dirPath]
   )
-  // Real rendered card heights (kept up to date by React Flow) — the estimate is only a fallback
+  // Real rendered card dimensions (kept up to date by React Flow) — the estimate is only a fallback
   const measuredHeightsRef = useRef(new Map<string, number>())
+  const measuredWidthsRef = useRef(new Map<string, number>())
   const heightOf = useCallback(
     (n: ResearchNode) =>
       measuredHeightsRef.current.get(n.id) ??
       RESEARCH_NODE_H + (showCardMedia ? cardMediaHeight(mediaByNode.get(n.id)?.length ?? 0) : 0),
     [showCardMedia, mediaByNode]
+  )
+  const mindmapWidthOf = useCallback(
+    (n: ResearchNode, depth: number) =>
+      measuredWidthsRef.current.get(n.id) ?? (depth === 0 ? MINDMAP_ROOT_W : depth === 1 ? MINDMAP_BRANCH_W : MINDMAP_LEAF_W),
+    []
+  )
+  const mindmapHeightOf = useCallback(
+    (n: ResearchNode, depth: number) =>
+      measuredHeightsRef.current.get(n.id) ?? (depth === 0 ? 52 : depth === 1 ? 44 : 38),
+    []
   )
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewport = useRef<(() => void) | null>(null)
@@ -777,6 +936,11 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     [onSelectNode, onPatchNode]
   )
 
+  const mindmapMeta = useMemo(
+    () => (project.kind === 'mindmap' ? computeMindmapMeta(project.nodes) : null),
+    [project.kind, project.nodes]
+  )
+
   // Full layout only when some card has no saved position — not on every click
   const fallbackLayout = useMemo(() => {
     const positions = project.canvas.positions
@@ -785,8 +949,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     if (!missing) return {}
     return project.kind === 'research'
       ? computeResearchLayout(project.nodes, project.canvas.pinnedPapers, heightOf, collapsedSet)
-      : computeAutoLayout(project.nodes, project.canvas.pinnedPapers, direction, heightOf)
-  }, [project.kind, project.nodes, project.canvas.positions, project.canvas.pinnedPapers, direction, collapsedSet])
+      : computeMindmapLayout(project.nodes, project.canvas.pinnedPapers, mindmapWidthOf, mindmapHeightOf, collapsedSet)
+  }, [project.kind, project.nodes, project.canvas.positions, project.canvas.pinnedPapers, heightOf, mindmapWidthOf, mindmapHeightOf, collapsedSet])
 
   const computedNodes = useMemo<Node[]>(() => {
     const out: Node[] = []
@@ -816,6 +980,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         data: {
           node: rn,
           research: project.kind === 'research',
+          depth: mindmapMeta?.depths.get(rn.id),
+          branchIndex: mindmapMeta?.branchIndex.get(rn.id),
           isInLineage: ancestorIds.has(rn.id),
           hasFocus: Boolean(selectedNodeId),
           isInlineEditing: inlineEditNodeId === rn.id,
@@ -862,6 +1028,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     project.nodes,
     project.canvas.positions,
     project.canvas.pinnedPapers,
+    mindmapMeta,
     fallbackLayout,
     hiddenNodeIds,
     childrenMap,
@@ -894,8 +1061,14 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([])
   useEffect(() => {
-    const m = measuredHeightsRef.current
-    for (const n of rfNodes) if (n.type === 'research' && n.measured?.height) m.set(n.id, n.measured.height)
+    const mh = measuredHeightsRef.current
+    const mw = measuredWidthsRef.current
+    for (const n of rfNodes) {
+      if (n.type === 'research') {
+        if (n.measured?.height) mh.set(n.id, n.measured.height)
+        if (n.measured?.width) mw.set(n.id, n.measured.width)
+      }
+    }
   }, [rfNodes])
   const lastSelectedRef = useRef<string | null | undefined>(undefined)
 
@@ -941,6 +1114,33 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
               strokeWidth: 1.35,
               strokeDasharray: '4 4',
               opacity: selectedNodeId && !isLineageDiscuss ? 0.35 : 0.95
+            }
+          })
+          continue
+        }
+        if (project.kind === 'mindmap') {
+          const parentDepth = mindmapMeta?.depths.get(parent.id) ?? 0
+          const bIdx = mindmapMeta?.branchIndex.get(rn.id) ?? 0
+          const branchStrokes = [
+            'hsl(var(--primary) / 0.78)',
+            'hsl(var(--brass) / 0.82)',
+            'hsl(var(--wax) / 0.78)',
+            'hsl(var(--success) / 0.76)',
+            'hsl(var(--border-strong) / 0.85)'
+          ]
+          const baseStroke = branchStrokes[Math.abs(bIdx) % branchStrokes.length]
+          edges.push({
+            id: edgeId,
+            source: pid,
+            sourceHandle: 'idea',
+            targetHandle: 'in',
+            target: rn.id,
+            type: 'adaptive',
+            data: { preferAxis: 'horizontal', curvature: 0.44 },
+            style: {
+              stroke: isLineage ? 'hsl(var(--primary))' : baseStroke,
+              strokeWidth: isLineage ? 2.4 : parentDepth === 0 ? 2.1 : 1.5,
+              opacity: selectedNodeId && !isLineage ? 0.34 : 0.92
             }
           })
           continue
@@ -1010,7 +1210,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       }
     }
     return edges.map((edge) => selectedEdges.has(edge.id) ? { ...edge, selected: true } : edge)
-  }, [project.kind, project.nodes, project.canvas.pinnedPapers, hiddenNodeIds, ancestorEdgeIds, ancestorIds, selectedNodeId, selectedEdges])
+  }, [project.kind, project.nodes, project.canvas.pinnedPapers, mindmapMeta, hiddenNodeIds, ancestorEdgeIds, ancestorIds, selectedNodeId, selectedEdges])
 
   useEffect(() => {
     if (selectedEdges.size && selectedEdges.size !== rfEdges.filter((edge) => edge.selected).length) {
@@ -1262,17 +1462,16 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     [onUnlinkNodes, onUnlinkTrigger, onUnlinkPaperFromNode]
   )
 
-  const handleAutoLayout = (nextDir?: 'LR' | 'TB'): void => {
+  const handleAutoLayout = (): void => {
     if (project.kind === 'research') {
       const positions = computeResearchLayout(project.nodes, project.canvas.pinnedPapers, heightOf, collapsedSet)
       onUpdateCanvas({ direction: 'LR', positions }, '自动整理布局')
       setTimeout(() => void reactFlow.fitView({ padding: 0.22, maxZoom: 1.05, duration: 240 }), 60)
       return
     }
-    const dir = nextDir ?? (direction === 'LR' ? 'TB' : 'LR')
-    const positions = computeAutoLayout(project.nodes, project.canvas.pinnedPapers, dir, heightOf)
-    onUpdateCanvas({ direction: dir, positions }, '自动排版')
-    setTimeout(() => void reactFlow.fitView({ padding: 0.22, maxZoom: 1.05, duration: 240 }), 60)
+    const positions = computeMindmapLayout(project.nodes, project.canvas.pinnedPapers, mindmapWidthOf, mindmapHeightOf, collapsedSet)
+    onUpdateCanvas({ direction: 'LR', positions }, '自动整理导图布局')
+    setTimeout(() => void reactFlow.fitView({ padding: 0.22, maxZoom: 1.1, duration: 240 }), 60)
   }
 
   // Follow an explicit creation just enough to edit its title. Never reframe
@@ -1762,7 +1961,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                   <span>{collapsedSet.has(contextNode.id) ? '展开子树' : '折叠子树'}</span>
                 </button>
               )}
-              {!isDiscussion(contextNode) && (
+              {project.kind === 'research' && !isDiscussion(contextNode) && (
                 <>
                   <div className="ctx-sep" />
                   <div className="ctx-status-list">
@@ -1831,7 +2030,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                 className="ctx-item"
                 onClick={() => {
                   setContextMenu(null)
-                  handleAutoLayout(project.kind === 'research' ? undefined : direction)
+                  handleAutoLayout()
                 }}
               >
                 <LayoutGrid size={12} /> <span>{project.kind === 'research' ? '自动整理科研布局' : '自动整理布局'}</span>
@@ -1989,8 +2188,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         </button>
         <button
           className="dock-icon-btn"
-          onClick={() => handleAutoLayout(project.kind === 'research' ? undefined : direction === 'LR' ? 'TB' : 'LR')}
-          title={project.kind === 'research' ? '自动整理科研布局（论文左列 · Idea 顶行 · Work 向下）' : '自动排版并切换方向'}
+          onClick={() => handleAutoLayout()}
+          title={project.kind === 'research' ? '自动整理科研布局（论文左列 · Idea 顶行 · Work 向下）' : '自动整理导图布局'}
         >
           <LayoutGrid size={14} />
         </button>

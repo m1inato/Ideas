@@ -4,6 +4,7 @@ import { PAPER_NODE_W, RESEARCH_NODE_W } from '../lib/layout'
 
 export interface AdaptiveEdgeData extends Record<string, unknown> {
   preferAxis?: 'horizontal' | 'vertical'
+  curvature?: number
 }
 
 /**
@@ -36,7 +37,9 @@ export function CanvasEdge(props: EdgeProps) {
   const gx = Math.abs(dx) - a.w - b.w
   const gy = Math.abs(dy) - a.h - b.h
 
-  const prefer = (props.data as AdaptiveEdgeData | undefined)?.preferAxis
+  const edgeData = props.data as AdaptiveEdgeData | undefined
+  const prefer = edgeData?.preferAxis
+  const curvature = typeof edgeData?.curvature === 'number' ? edgeData.curvature : 0.28
   let across: boolean
   if (gx > 0 && gy <= 12) {
     across = true
@@ -64,7 +67,7 @@ export function CanvasEdge(props: EdgeProps) {
     targetY: b.y - (b.h + pad) * sy,
     sourcePosition: across ? (dx >= 0 ? Position.Right : Position.Left) : dy >= 0 ? Position.Bottom : Position.Top,
     targetPosition: across ? (dx >= 0 ? Position.Left : Position.Right) : dy >= 0 ? Position.Top : Position.Bottom,
-    curvature: 0.28
+    curvature
   })
 
   const style = props.selected

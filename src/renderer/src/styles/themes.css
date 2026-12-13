@@ -1,7 +1,6 @@
 /* =====================================================================
-   Ideas — Structural Polish & Independent Visual Style Architecture
-   Modes:  data-theme = 'light' | 'dark' | 'sepia'
-   Styles: data-style = 'classic' | 'journal' | 'archive1999'
+   Ideas — 1999 Archive Visual Architecture
+   Modes: data-theme = 'sepia' (default, warm parchment) | 'dark' (midnight)
    ===================================================================== */
 
 /* ---------------------------------------------------------------------
@@ -531,133 +530,11 @@
 
 
 /* ---------------------------------------------------------------------
-   2. STYLE: JOURNAL（纸墨手账 — 温润编辑部 × 柔和手账画板）
+   2. 1999 ARCHIVE THEME (Sepia default + Dark midnight)
+   Keep the illustration fixed to the desk, never to graph coordinates.
    --------------------------------------------------------------------- */
-
-:root[data-style='journal'][data-theme='light'] {
-  --background: 40 30% 96%;
-  --sidebar-bg: 39 24% 93.4%;
-  --foreground: 28 16% 14%;
-  --card: 42 50% 99.2%;
-  --popover: 42 50% 99.5%;
-  --primary: 196 36% 36%;
-  --primary-foreground: 40 40% 98%;
-  --muted: 38 22% 90.8%;
-  --accent: 38 22% 87.5%;
-  --muted-foreground: 28 10% 38%;
-  --faint-foreground: 30 9% 54%;
-  --border: 37 18% 86.5%;
-  --border-strong: 36 15% 75%;
-  --shadow-sm: 0 2px 5px hsl(30 22% 18% / 0.03), 0 8px 20px -8px hsl(30 22% 18% / 0.08);
-  --shadow-md: 0 4px 12px hsl(30 22% 18% / 0.045), 0 18px 36px -12px hsl(30 22% 18% / 0.13);
-}
-
-:root[data-style='journal'][data-theme='sepia'] {
-  --background: 38 36% 92.2%;
-  --sidebar-bg: 37 29% 89.2%;
-  --foreground: 28 18% 15%;
-  --card: 41 56% 97.4%;
-  --popover: 41 58% 98%;
-  --primary: 184 30% 34%;
-  --primary-foreground: 40 45% 98%;
-  --muted: 37 24% 87.2%;
-  --accent: 36 24% 84%;
-  --muted-foreground: 29 11% 37%;
-  --faint-foreground: 31 10% 51%;
-  --border: 36 20% 82.5%;
-  --border-strong: 35 17% 69%;
-  --shadow-sm: 0 2px 6px hsl(28 26% 18% / 0.035), 0 10px 22px -9px hsl(28 26% 18% / 0.1);
-  --shadow-md: 0 4px 12px hsl(28 26% 18% / 0.055), 0 18px 38px -12px hsl(28 26% 18% / 0.15);
-}
-
-:root[data-style='journal'][data-theme='dark'] {
-  --background: 34 8% 9.2%;
-  --sidebar-bg: 34 8% 7.6%;
-  --foreground: 38 14% 91%;
-  --card: 34 8% 12.8%;
-  --popover: 34 8% 14.6%;
-  --primary: 198 52% 68%;
-  --primary-foreground: 34 12% 10%;
-  --muted: 34 7% 16.5%;
-  --accent: 34 7% 20%;
-  --muted-foreground: 36 8% 65%;
-  --faint-foreground: 34 7% 46%;
-  --border: 34 8% 19.5%;
-  --border-strong: 34 8% 29%;
-}
-
-:root[data-style='journal'] .minimal-page {
-  background: linear-gradient(180deg, hsl(var(--card) / 0.5), transparent 360px);
-}
-:root[data-style='journal'] .minimal-container {
-  padding-top: clamp(32px, 6vh, 60px);
-}
-:root[data-style='journal'] .minimal-table tbody td {
-  padding-block: 18px;
-}
-:root[data-style='journal'] .canvas-wrapper {
-  background:
-    radial-gradient(ellipse at 50% 30%, hsl(var(--card) / 0.45), transparent 76%),
-    hsl(var(--background));
-}
-:root[data-style='journal'] .calm-card {
-  width: 352px;
-  padding: 18px 20px 14px;
-  border-radius: 16px;
-  border-color: hsl(var(--border) / 0.72);
-  gap: 10px;
-}
-:root[data-style='journal'] .calm-card.is-work {
-  width: 336px;
-}
-:root[data-style='journal'] .calm-card.is-discussion {
-  width: 278px;
-  padding: 13px 15px 11px;
-  border-radius: 13px;
-  border-style: dashed;
-}
-:root[data-style='journal'] .calm-card.is-idea:not(.is-main) {
-  width: 368px;
-}
-:root[data-style='journal'] .calm-card.is-main {
-  width: 398px;
-  padding: 21px 23px 16px;
-}
-:root[data-style='journal'] .calm-card-title {
-  font-size: 15px;
-  line-height: 1.44;
-}
-:root[data-style='journal'] .calm-card-body {
-  font-size: 13.2px;
-  line-height: 1.66;
-}
-:root[data-style='journal'] .calm-paper-card {
-  border-radius: 15px;
-  border-color: hsl(var(--border-strong) / 0.6);
-}
-:root[data-style='journal'] .canvas-dock,
-:root[data-style='journal'] .canvas-zoom-pill {
-  border-radius: 14px;
-  border-color: hsl(var(--border) / 0.78);
-}
-:root[data-style='journal'] .zen-editor-sheet {
-  border-radius: 18px;
-}
-:root[data-style='journal'] .zen-editor-body {
-  padding: 26px clamp(28px, 4.5vw, 64px) 12px;
-}
-:root[data-style='journal'] .zen-editor-body .zen-title-input {
-  font-size: 24px;
-  font-weight: 650;
-  border: none;
-  background: transparent;
-  padding-inline: 0;
-}
-
-
-
-/* 1999 · The Storm. Keep the illustration fixed to the desk, never to graph coordinates. */
-:root[data-style='archive1999'] {
+:root,
+:root[data-theme='sepia'] {
   --storm: url('./art/storm.png');
   --print: 'Iowan Old Style','Baskerville','Songti SC',STSong,Georgia,serif;
   --cover: #173737;
@@ -685,18 +562,9 @@
   --faint-foreground: 34 14% 39%;
   --border: 34 25% 72%;
   --border-strong: 31 23% 45%;
+  color-scheme: light;
 }
-:root[data-style='archive1999'][data-theme='light'] {
-  --background: 46 30% 96%;
-  --sidebar-bg: 46 22% 93%;
-  --card: 48 47% 98%;
-  --popover: 48 48% 99%;
-  --muted: 48 12% 91%;
-  --accent: 46 14% 86%;
-  --border: 40 12% 77%;
-  --veil: .43;
-}
-:root[data-style='archive1999'][data-theme='dark'] {
+:root[data-theme='dark'] {
   --storm: url('./art/midnight.png');
   --veil: .07;
   --cover: #0c2427;
@@ -720,9 +588,10 @@
   --wax: 16 64% 71%;
   --shadow-sm: 0 4px 13px #0006;
   --shadow-md: 0 8px 28px #0009;
+  color-scheme: dark;
 }
 
-:root[data-style='archive1999'] {
+:root {
   /* A narrow binding, shared by the window and the instruments. */
   & .titlebar, & .canvas-dock, & .canvas-zoom-pill {
     background: linear-gradient(110deg,#ffffff08,transparent 48%,#0002),var(--cover);
@@ -869,7 +738,7 @@
   & .metric-chip, & .calm-git-link { border-radius:2px; background:hsl(var(--brass) / .08); border-color:hsl(var(--brass) / .24); }
 }
 
-:root[data-style='archive1999'] {
+:root {
   & :is(.zen-editor-sheet,.sheet-panel,.modal-card,.global-search,.ctx-menu,.reader-linked-popover,.canvas-search,.canvas-paper-picker) {
     border-radius:4px; border-color:hsl(var(--brass) / .7);
     box-shadow:0 18px 56px #051e2044,var(--shadow-sm);
@@ -898,9 +767,444 @@
   & .calm-card.is-main .rf-action-btn { color:var(--linen); }
   & :is(.overview-tab,.toolbar-icon-btn,.dock-icon-btn):focus-visible { outline:1px solid hsl(var(--primary)); outline-offset:1px; }
 }
+
+/* ---------------------------------------------------------------------
+   3. LEARNING MINDMAP NODES (compact hierarchical tree in 1999 palette)
+   --------------------------------------------------------------------- */
+.mindmap-node {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 108px;
+  max-width: 268px;
+  border-radius: 5px;
+  border: 1px solid hsl(var(--brass) / 0.56);
+  background: hsl(var(--card) / 0.96);
+  color: hsl(var(--foreground));
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, transform 0.12s ease;
+}
+
+.mindmap-node.depth-0 {
+  min-width: 148px;
+  max-width: 280px;
+  padding: 11px 20px;
+  border-radius: 4px;
+  background: linear-gradient(110deg, #ffffff08, transparent 65%, #0002), var(--cover);
+  color: var(--linen);
+  border: 1px solid var(--foil);
+  outline: 1px solid #e3c18569;
+  outline-offset: -5px;
+  box-shadow: var(--shadow-md);
+}
+.mindmap-node.depth-0 .mindmap-node-title {
+  font: 700 17px/1.35 var(--print);
+  color: var(--linen);
+  letter-spacing: 0.02em;
+}
+.mindmap-node.depth-0 .mindmap-inline-input {
+  background: var(--cover);
+  color: var(--linen);
+  font: 700 16px/1.35 var(--print);
+}
+.mindmap-node.depth-0 .mindmap-icon-pill {
+  color: var(--foil);
+  border-color: #dab87f44;
+  background: #ffffff10;
+}
+
+.mindmap-node.depth-1 {
+  min-width: 120px;
+  max-width: 256px;
+  padding: 8px 14px 8px 13px;
+  border-left-width: 3.5px;
+}
+.mindmap-node.depth-1 .mindmap-node-title {
+  font: 700 14.5px/1.38 var(--print);
+  color: hsl(var(--foreground));
+}
+.mindmap-node.depth-1.branch-0 { border-left-color: hsl(var(--primary)); }
+.mindmap-node.depth-1.branch-1 { border-left-color: hsl(var(--brass)); }
+.mindmap-node.depth-1.branch-2 { border-left-color: hsl(var(--wax)); }
+.mindmap-node.depth-1.branch-3 { border-left-color: hsl(var(--success)); }
+.mindmap-node.depth-1.branch-4 { border-left-color: hsl(var(--border-strong)); }
+
+.mindmap-node.depth-2 {
+  min-width: 96px;
+  max-width: 248px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border-color: hsl(var(--border) / 0.85);
+  background: hsl(var(--card) / 0.92);
+  box-shadow: 0 1px 2px #1c130514;
+}
+.mindmap-node.depth-2 .mindmap-node-title {
+  font: 500 13.5px/1.38 var(--font-ui);
+  color: hsl(var(--foreground) / 0.92);
+}
+
+.mindmap-node-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  width: 100%;
+}
+.mindmap-node-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.mindmap-inline-input {
+  width: 168px;
+  min-width: 110px;
+  padding: 2px 6px;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.mindmap-node-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.mindmap-icon-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid hsl(var(--brass) / 0.32);
+  background: hsl(var(--brass) / 0.08);
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+}
+.mindmap-icon-pill:hover {
+  color: hsl(var(--primary));
+  border-color: hsl(var(--primary) / 0.55);
+}
+
+.mindmap-node-hover {
+  position: absolute;
+  top: -12px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: hsl(var(--popover) / 0.96);
+  border: 1px solid hsl(var(--brass) / 0.65);
+  box-shadow: var(--shadow-sm);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+  z-index: 6;
+}
+.mindmap-node:hover .mindmap-node-hover,
+.mindmap-node.is-selected .mindmap-node-hover {
+  opacity: 1;
+  pointer-events: auto;
+}
+.mindmap-node.is-dimmed {
+  opacity: 0.48;
+  filter: saturate(0.75);
+}
+.mindmap-node:hover {
+  border-color: hsl(var(--primary));
+  box-shadow: var(--shadow-md);
+  opacity: 1;
+  filter: none;
+}
+.mindmap-node.is-selected {
+  outline: 1.6px solid hsl(var(--wax));
+  outline-offset: 2.5px;
+  box-shadow: 0 0 0 2.5px hsl(var(--card)), var(--shadow-md);
+  opacity: 1;
+  filter: none;
+}
+.mindmap-node.depth-0.is-selected {
+  outline-color: var(--foil);
+}
+.mindmap-collapse-badge {
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  right: -14px;
+}
+.mindmap-source-handle {
+  right: -6px !important;
+}
+
+/* ---------------------------------------------------------------------
+   4. PROMPT / SKILL CLIPBOARD BOARD (1999 Archive card grid)
+   --------------------------------------------------------------------- */
+.prompt-board {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.prompt-board-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.prompt-tag-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.prompt-tag-chip {
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.45);
+  color: hsl(var(--muted-foreground));
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.prompt-tag-chip:hover {
+  color: hsl(var(--foreground));
+  border-color: hsl(var(--brass) / 0.75);
+}
+.prompt-tag-chip.active {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  border-color: hsl(var(--primary));
+}
+
+.prompt-board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+.prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px 12px;
+  border-radius: 4px;
+  border: 1px solid hsl(var(--brass) / 0.52);
+  background: linear-gradient(125deg, #ffffff0a, transparent 68%, hsl(var(--brass) / 0.05)), hsl(var(--card));
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+  min-height: 148px;
+}
+.prompt-card:hover {
+  border-color: hsl(var(--primary));
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+.prompt-card.is-pinned {
+  border-top: 2.5px solid hsl(var(--brass));
+}
+.prompt-card.is-copied {
+  border-color: hsl(var(--success));
+  box-shadow: 0 0 0 2px hsl(var(--success) / 0.2), var(--shadow-md);
+}
+.prompt-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.prompt-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.prompt-kind-badge {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid hsl(var(--brass) / 0.45);
+  background: hsl(var(--brass) / 0.1);
+  color: hsl(var(--muted-foreground));
+}
+.prompt-kind-badge.kind-skill {
+  border-color: hsl(var(--primary) / 0.48);
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
+}
+.prompt-card-title {
+  margin: 0;
+  font: 700 15.5px/1.35 var(--print);
+  color: hsl(var(--foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prompt-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+.prompt-card:hover .prompt-card-actions,
+.prompt-card.is-copied .prompt-card-actions {
+  opacity: 1;
+}
+.is-active-pin {
+  color: hsl(var(--wax)) !important;
+}
+.prompt-copied-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  background: hsl(var(--success) / 0.16);
+  color: hsl(var(--success));
+  border: 1px solid hsl(var(--success) / 0.4);
+}
+.prompt-card-preview {
+  margin: 0;
+  flex: 1;
+  font-family: var(--font-ui);
+  font-size: 12.8px;
+  line-height: 1.58;
+  color: hsl(var(--foreground) / 0.82);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.prompt-card-empty-body {
+  flex: 1;
+  font-size: 12.5px;
+  color: hsl(var(--faint-foreground));
+}
+.prompt-card-source {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 3px;
+  background: hsl(var(--muted) / 0.55);
+  border: 1px solid hsl(var(--border) / 0.7);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+}
+.prompt-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid hsl(var(--border) / 0.55);
+}
+.prompt-card-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.prompt-mini-tag {
+  border: none;
+  background: hsl(var(--brass) / 0.1);
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.prompt-mini-tag:hover {
+  color: hsl(var(--primary));
+  background: hsl(var(--brass) / 0.2);
+}
+.prompt-card-meta {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: hsl(var(--faint-foreground));
+}
+
+.prompt-editor-modal {
+  width: min(740px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.prompt-modal-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.prompt-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  flex: 1;
+}
+.prompt-field-row {
+  display: flex;
+  gap: 12px;
+}
+.prompt-body-field {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.prompt-editor-textarea {
+  width: 100%;
+  min-height: 260px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 10px 12px;
+  border-radius: 3px;
+  border: 1px solid hsl(var(--border-strong) / 0.7);
+  background: hsl(var(--background) / 0.55);
+  color: hsl(var(--foreground));
+}
+.prompt-editor-textarea:focus {
+  outline: none;
+  border-color: hsl(var(--primary));
+}
+.prompt-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid hsl(var(--border));
+  background: hsl(var(--sidebar-bg) / 0.65);
+}
+.prompt-modal-foot-left,
+.prompt-modal-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width:1190px) {
-  :root[data-style='archive1999'] .minimal-search input { width:112px; }
+  :root .minimal-search input { width:112px; }
 }
 @media (min-aspect-ratio: 2/1) {
-  :root[data-style='archive1999'] :is(.minimal-page,.canvas-wrapper) { background-size:100% 100%,cover; }
+  :root :is(.minimal-page,.canvas-wrapper) { background-size:100% 100%,cover; }
 }

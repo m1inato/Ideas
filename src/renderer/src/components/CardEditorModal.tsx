@@ -264,8 +264,9 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
     void insertImages(images)
   }
 
+  const isMindmap = project.kind === 'mindmap'
   const nodeTypeOptions =
-    project.kind === 'mindmap' || draft.type === 'milestone' ? ALL_NODE_TYPES : RESEARCH_NODE_TYPES
+    isMindmap || draft.type === 'milestone' ? ALL_NODE_TYPES : RESEARCH_NODE_TYPES
   const summary = typeof draft.extra?.summary === 'string' ? draft.extra.summary : ''
   const result = isWork(draft) && typeof draft.extra?.result === 'string' ? draft.extra.result : ''
   const editField = (key: 'summary' | 'result', value: string, label: string) => (
@@ -285,19 +286,23 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
       >
         <div className="zen-editor-header">
           <div className="zen-editor-left">
-            <StatusMenu value={normalizeNodeStatus(draft.status)} options={NODE_STATUSES} onChange={(status) => patch({ status })} />
-            <select
-              className="node-type-select"
-              value={draft.type}
-              onChange={(e) => patch({ type: e.target.value as NodeType })}
-              title="节点类型"
-            >
-              {nodeTypeOptions.map(([v, label]) => (
-                <option key={v} value={v}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            {!isMindmap && (
+              <>
+                <StatusMenu value={normalizeNodeStatus(draft.status)} options={NODE_STATUSES} onChange={(status) => patch({ status })} />
+                <select
+                  className="node-type-select"
+                  value={draft.type}
+                  onChange={(e) => patch({ type: e.target.value as NodeType })}
+                  title="节点类型"
+                >
+                  {nodeTypeOptions.map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <div className="segmented-control">
               {(
                 [
@@ -369,11 +374,12 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
             onChange={(e) => patch({ title: e.target.value })}
           />
 
-          {isWork(draft) && typeof draft.extra?.result === 'string' && editField('result', result, '工作结果')}
-          {(viewMode !== 'preview' || (dirty && summary !== node.extra?.summary && typeof draft.extra?.summary === 'string') || (summary.trim() && ![result, draft.title, draft.body].some((s) => s.trim() === summary.trim()))) &&
+          {!isMindmap && isWork(draft) && typeof draft.extra?.result === 'string' && editField('result', result, '工作结果')}
+          {!isMindmap &&
+            (viewMode !== 'preview' || (dirty && summary !== node.extra?.summary && typeof draft.extra?.summary === 'string') || (summary.trim() && ![result, draft.title, draft.body].some((s) => s.trim() === summary.trim()))) &&
             editField('summary', summary, '卡片摘要')}
 
-          {Boolean(source || draft.extra?.derivedFrom || draft.triggeredBy?.length || pending.length) && (
+          {!isMindmap && Boolean(source || draft.extra?.derivedFrom || draft.triggeredBy?.length || pending.length) && (
             <div className="node-provenance">
               {Boolean(draft.extra?.derivedFrom) && <div>派生自 {String((draft.extra?.derivedFrom as { id: string }).id)}，原有观测归原方案。</div>}
               {Boolean(draft.triggeredBy?.length) && <div>由工作 {draft.triggeredBy!.join('、')} 催生修订。</div>}
@@ -384,7 +390,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
               </details>}
             </div>
           )}
-          <NodeMetaPanel draft={draft} projectDir={projectDir} onChange={patch} onToast={onToast} />
+          {!isMindmap && <NodeMetaPanel draft={draft} projectDir={projectDir} onChange={patch} onToast={onToast} />}
 
           <div className={`zen-md-panes mode-${viewMode}`}>
             {(viewMode === 'edit' || viewMode === 'split') && (

@@ -9,7 +9,6 @@ import {
   dialog,
   ipcMain,
   Menu,
-  nativeTheme,
   net,
   session,
   shell,
@@ -32,7 +31,7 @@ import type {
   RepoRef,
   ResearchNode,
   SavePaperIdeaInput,
-  StylePreset,
+  SavePromptInput,
   ThemeMode
 } from '../shared/types'
 import { importIdea } from './imports'
@@ -52,6 +51,7 @@ import {
   writeRepoFile
 } from './git'
 import { getPaperSummary, importArxiv, importPdf, listPapers, patchPaper, savePaper, type PaperCtx } from './papers'
+import { deletePrompt, listPrompts, savePrompt, type PromptCtx } from './prompts'
 import {
   isRepoTrusted,
   loadSettings,
@@ -105,30 +105,17 @@ function paperCtx(): PaperCtx {
   return { vaultPath: s.vaultPath, shioriPath: s.shioriPath, fetch: (url, init) => net.fetch(url, init) }
 }
 
+function promptCtx(): PromptCtx {
+  return { vaultPath: loadSettings().vaultPath, trash: (p) => shell.trashItem(p) }
+}
+
 function allowedRoots(): string[] {
   const s = loadSettings()
   return [s.vaultPath, s.shioriPath, ...trustedRepos()]
 }
 
-function resolvedTheme(theme: ThemeMode): 'dark' | 'light' | 'sepia' {
-  if (theme === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
-  return theme
-}
-
-function windowBg(theme: ThemeMode, style: StylePreset = 'classic'): string {
-  const t = resolvedTheme(theme)
-  if (style === 'archive1999') {
-    if (t === 'dark') return '#091719'
-    if (t === 'sepia') return '#eee5d3'
-    return '#f8f7f2'
-  }
-  if (style === 'journal') {
-    if (t === 'dark') return '#181715'
-    if (t === 'sepia') return '#f3ece0'
-    return '#f8f6f1'
-  }
-  if (t === 'sepia') return '#f6f1e7'
-  return t === 'dark' ? '#131315' : '#fcfdfe'
+function windowBg(theme: ThemeMode): string {
+  return theme === 'dark' ? '#091719' : '#eee5d3'
 }
 
 /* ------------------------------------------------------------------ */
@@ -243,7 +230,7 @@ function syncOnFocus(): void {
   // Cheap now (mtime-cached), but avoid hammering on rapid focus changes
   if (Date.now() - lastFocusSync < 1500) return
   lastFocusSync = Date.now()
-  sendExternalChange({ papers: true, projects: 'all' })
+  sendExternalChange({ papers: true, prompts: true, projects: 'all' })
 }
 
 /* ------------------------------------------------------------------ */
@@ -266,7 +253,7 @@ function createWindow(): void {
     title: 'Ideas',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 13 },
-    backgroundColor: windowBg(settings.theme, settings.style),
+    backgroundColor: windowBg(settings.theme),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -275,7 +262,7 @@ function createWindow(): void {
       nodeIntegration: false,
       webSecurity: true,
       spellcheck: false,
-      additionalArguments: [`--ideas-theme=${resolvedTheme(settings.theme)}`, `--ideas-style=${settings.style}`]
+      additionalArguments: [`--ideas-theme=${settings.theme}`]
     }
   })
   mainWindow.once('ready-to-show', () => mainWindow?.show())
@@ -372,12 +359,7 @@ function registerIpc(): void {
   handle('settings:get', () => loadSettings())
   handle('settings:setTheme', async (theme: ThemeMode) => {
     const next = await saveSettings({ theme })
-    mainWindow?.setBackgroundColor(windowBg(next.theme, next.style))
-    return next
-  })
-  handle('settings:setStyle', async (style: StylePreset) => {
-    const next = await saveSettings({ style })
-    mainWindow?.setBackgroundColor(windowBg(next.theme, next.style))
+    mainWindow?.setBackgroundColor(windowBg(next.theme))
     return next
   })
   handle('settings:setShowCardMedia', (value: boolean) => saveSettings({ showCardMedia: Boolean(value) }))
@@ -446,6 +428,11 @@ function registerIpc(): void {
   handle('papers:patch', (id: string, patch: PaperPatch) => patchPaper(paperCtx(), String(id), patch ?? {}))
   handle('papers:importArxiv', (raw: string) => importArxiv(paperCtx(), String(raw ?? '')))
   handle('papers:importPdf', (bytes: Uint8Array, fileName: string) => importPdf(paperCtx(), bytes, String(fileName ?? '')))
+
+  // Prompts / Skills board
+  handle('prompts:list', () => listPrompts(promptCtx()))
+  handle('prompts:save', (input: SavePromptInput) => savePrompt(promptCtx(), input))
+  handle('prompts:delete', (id: string) => deletePrompt(promptCtx(), String(id)))
 
   // Projects
   handle('projects:list', () => listProjects(vaultCtx()))
@@ -584,7 +571,7 @@ function registerIpc(): void {
     const { kind, path } = await repoPathOf(ref)
     if (kind !== 'vault') return fn(path)
     const result = await withVaultLock(vaultCtx(), () => fn(path))
-    sendExternalChange({ papers: true, projects: 'all' })
+    sendExternalChange({ papers: true, prompts: true, projects: 'all' })
     return result
   }
   handle('git:createBranch', (ref: RepoRef, name: string, startPoint?: string) =>
@@ -644,11 +631,6 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc()
     restartWatchers()
     createWindow()
-
-    nativeTheme.on('updated', () => {
-      const s = loadSettings()
-      if (s.theme === 'system') mainWindow?.setBackgroundColor(windowBg(s.theme, s.style))
-    })
 
     app.on('activate', () => {
       if (!mainWindow) createWindow()

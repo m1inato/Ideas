@@ -1,6 +1,4 @@
-export type ThemeMode = 'system' | 'light' | 'dark' | 'sepia'
-
-export type StylePreset = 'classic' | 'journal' | 'archive1999'
+export type ThemeMode = 'sepia' | 'dark'
 
 export type MainViewMode = 'papers' | 'canvas'
 
@@ -22,7 +20,6 @@ export interface AppSettings {
   vaultPath: string
   shioriPath: string
   theme: ThemeMode
-  style: StylePreset
   /** Show image / video thumbnails on canvas cards (otherwise only an attachment count) */
   showCardMedia: boolean
 }
@@ -365,8 +362,35 @@ export interface BranchContext {
   tokens: number
 }
 
+export type PromptKind = 'prompt' | 'skill'
+
+export interface PromptRecord {
+  id: string
+  title: string
+  kind: PromptKind
+  tags: string[]
+  pinned: boolean
+  sourcePath?: string
+  body: string
+  filePath: string
+  createdAt: string
+  updatedAt: string
+  rev: string
+}
+
+export interface SavePromptInput {
+  id?: string
+  title: string
+  kind: PromptKind
+  tags: string[]
+  pinned?: boolean
+  sourcePath?: string
+  body: string
+}
+
 export interface ExternalChange {
   papers: boolean
+  prompts?: boolean
   projects: string[] | 'all'
 }
 

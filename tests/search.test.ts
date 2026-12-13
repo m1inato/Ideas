@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildSearchDocs, createSearchIndex, searchIndex, tokenize } from '../src/renderer/src/lib/search'
-import type { PaperRecord, ProjectRecord, ResearchNode } from '../src/shared/types'
+import type { PaperRecord, ProjectRecord, PromptRecord, ResearchNode } from '../src/shared/types'
 
 const node = (id: string, title: string, body: string): ResearchNode => ({
   id,
@@ -69,5 +69,24 @@ describe('search', () => {
     expect(searchIndex(index, 'jiang')[0]?.id).toBe('paper:2310.06825')
     expect(searchIndex(index, 'slid')[0]?.id).toBe('paper:2310.06825')
     expect(searchIndex(index, 'difusion')[0]?.id).toBe('node:p:n1')
+  })
+
+  it('indexes prompt and skill cards by title, tags, and body', () => {
+    const prompt: PromptRecord = {
+      id: 'rebuttal-check',
+      title: '审稿反驳校对',
+      kind: 'prompt',
+      tags: ['writing', 'icml'],
+      pinned: true,
+      body: '逐条核对实验数字与引用口径，保持克制。',
+      filePath: '/tmp/rebuttal-check.md',
+      createdAt: '2026-12-13',
+      updatedAt: '2026-12-13',
+      rev: '1'
+    }
+    const index = createSearchIndex(buildSearchDocs([project], [paper], [prompt]))
+    const hits = searchIndex(index, '引用口径')
+    expect(hits[0]?.id).toBe('prompt:rebuttal-check')
+    expect(hits[0]?.kind).toBe('prompt')
   })
 })

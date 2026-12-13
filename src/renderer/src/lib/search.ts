@@ -1,7 +1,7 @@
 import MiniSearch from 'minisearch'
-import type { PaperRecord, ProjectRecord } from '../../../shared/types'
+import type { PaperRecord, ProjectRecord, PromptRecord } from '../../../shared/types'
 
-export type SearchKind = 'project' | 'node' | 'paper'
+export type SearchKind = 'project' | 'node' | 'paper' | 'prompt'
 
 export interface SearchDoc {
   id: string
@@ -45,7 +45,7 @@ export function tokenize(text: string): string[] {
   return out
 }
 
-export function buildSearchDocs(projects: ProjectRecord[], papers: PaperRecord[]): SearchDoc[] {
+export function buildSearchDocs(projects: ProjectRecord[], papers: PaperRecord[], prompts: PromptRecord[] = []): SearchDoc[] {
   const docs: SearchDoc[] = []
   for (const p of projects) {
     docs.push({
@@ -88,6 +88,16 @@ export function buildSearchDocs(projects: ProjectRecord[], papers: PaperRecord[]
       ].join('\n'),
       subtitle: [paper.venue, paper.year, paper.authors.slice(0, 2).join(', ')].filter(Boolean).join(' · '),
       targetId: paper.id
+    })
+  }
+  for (const prompt of prompts) {
+    docs.push({
+      id: `prompt:${prompt.id}`,
+      kind: 'prompt',
+      title: prompt.title,
+      text: [prompt.tags.join(' '), prompt.sourcePath ?? '', prompt.body].join('\n'),
+      subtitle: [prompt.kind === 'skill' ? 'Skill' : 'Prompt', ...prompt.tags.map((t) => `#${t}`)].join(' · '),
+      targetId: prompt.id
     })
   }
   return docs

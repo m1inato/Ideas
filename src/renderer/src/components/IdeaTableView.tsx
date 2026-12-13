@@ -1,14 +1,25 @@
 import React, { useMemo, useState } from 'react'
-import { ArrowRight, BookOpen, Download, ExternalLink, FolderGit2, GitFork, Network, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
+import { ArrowRight, BookOpen, Download, ExternalLink, FolderGit2, GitFork, Network, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { PROJECT_STATUSES } from '../../../shared/status'
-import type { MetricEntry, PaperPatch, PaperRecord, ProjectKind, ProjectRecord, ProjectStatus } from '../../../shared/types'
+import type {
+  MetricEntry,
+  PaperPatch,
+  PaperRecord,
+  ProjectKind,
+  ProjectRecord,
+  ProjectStatus,
+  PromptRecord,
+  SavePromptInput
+} from '../../../shared/types'
 import { errMsg } from '../lib/files'
 import { MetricChips } from './MetricChips'
+import { PromptBoard } from './PromptBoard'
 import { StatusMenu } from './StatusMenu'
 
 interface IdeaTableViewProps {
   projects: ProjectRecord[]
   papers: PaperRecord[]
+  prompts: PromptRecord[]
   activeProjectId: string | null
   onOpenProjectCanvas: (projectId: string) => void
   onCreateProject: (input: { title: string; kind?: ProjectKind; coreIdea?: string; status?: ProjectStatus; papers?: string[] }) => Promise<ProjectRecord | null>
@@ -18,6 +29,8 @@ interface IdeaTableViewProps {
   onOpenPaper: (paperId: string) => void
   onTurnPaperIntoProject: (paper: PaperRecord) => Promise<void>
   onImportArxiv: (raw: string) => Promise<boolean>
+  onSavePrompt: (input: SavePromptInput) => Promise<PromptRecord | null>
+  onDeletePrompt: (prompt: PromptRecord) => Promise<void>
   onToast: (msg: string) => void
 }
 
@@ -47,6 +60,7 @@ function linkedPaperCount(project: ProjectRecord): number {
 export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   projects,
   papers,
+  prompts,
   activeProjectId,
   onOpenProjectCanvas,
   onCreateProject,
@@ -56,9 +70,12 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   onOpenPaper,
   onTurnPaperIntoProject,
   onImportArxiv,
+  onSavePrompt,
+  onDeletePrompt,
   onToast
 }) => {
-  const [tab, setTab] = useState<'research' | 'mindmap' | 'papers'>('research')
+  const [tab, setTab] = useState<'research' | 'mindmap' | 'papers' | 'prompts'>('research')
+  const [promptCreateSignal, setPromptCreateSignal] = useState(0)
   const [paperSort, setPaperSort] = useState<'recent' | 'year' | 'title'>('recent')
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
@@ -183,6 +200,10 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
               <BookOpen size={14} />
               <span>已读论文</span>
             </button>
+            <button className={`overview-tab ${tab === 'prompts' ? 'active' : ''}`} onClick={() => switchTab('prompts')}>
+              <Sparkles size={14} />
+              <span>Prompt 看板</span>
+            </button>
           </div>
 
           <div className="minimal-actions">
@@ -210,7 +231,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
               <Search size={14} />
               <input
                 type="text"
-                placeholder={tab === 'papers' ? '标题、作者、标签' : '课题'}
+                placeholder={tab === 'papers' ? '标题、作者、标签' : tab === 'prompts' ? '标题、标签、正文' : '课题'}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -224,6 +245,10 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
               <button className="btn btn-secondary btn-sm" onClick={() => setShowArxiv((v) => !v)}>
                 <Plus size={14} /> 导入 arXiv
               </button>
+            ) : tab === 'prompts' ? (
+              <button className="btn btn-primary btn-sm" onClick={() => setPromptCreateSignal((n) => n + 1)}>
+                <Plus size={14} /> 新建提示词
+              </button>
             ) : (
               <button className="btn btn-primary btn-sm" onClick={() => setAdding((v) => !v)}>
                 <Plus size={14} /> {tab === 'mindmap' ? '新建导图' : '新建课题'}
@@ -232,7 +257,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
           </div>
         </div>
 
-        {tab !== 'papers' && adding && (
+        {(tab === 'research' || tab === 'mindmap') && adding && (
           <form className="minimal-add-row" onSubmit={(e) => void handleQuickAdd(e, false)}>
             <input
               type="text"
@@ -282,7 +307,16 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
         )}
 
         <div key={tab} className="overview-tab-panel">
-          {tab !== 'papers' ? (
+          {tab === 'prompts' ? (
+            <PromptBoard
+              prompts={prompts}
+              query={query}
+              createSignal={promptCreateSignal}
+              onSavePrompt={onSavePrompt}
+              onDeletePrompt={onDeletePrompt}
+              onToast={onToast}
+            />
+          ) : tab !== 'papers' ? (
             currentList.length === 0 ? (
               <div className="minimal-empty-card">
                 {tab === 'mindmap' ? <Network size={22} /> : <GitFork size={22} />}

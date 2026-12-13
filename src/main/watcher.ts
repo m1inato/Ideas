@@ -15,15 +15,21 @@ export function startWatching(
 ): () => void {
   const watchers: FSWatcher[] = []
   let pendingPapers = false
+  let pendingPrompts = false
   const pendingProjects = new Set<string>()
   let allProjects = false
   let timer: ReturnType<typeof setTimeout> | null = null
 
   const flush = (): void => {
     timer = null
-    if (!pendingPapers && !allProjects && pendingProjects.size === 0) return
-    const change: ExternalChange = { papers: pendingPapers, projects: allProjects ? 'all' : Array.from(pendingProjects) }
+    if (!pendingPapers && !pendingPrompts && !allProjects && pendingProjects.size === 0) return
+    const change: ExternalChange = {
+      papers: pendingPapers,
+      prompts: pendingPrompts,
+      projects: allProjects ? 'all' : Array.from(pendingProjects)
+    }
     pendingPapers = false
+    pendingPrompts = false
     allProjects = false
     pendingProjects.clear()
     onChange(change)
@@ -43,6 +49,7 @@ export function startWatching(
     } else {
       const parts = rel.split(/[\\/]/)
       if (parts[0] === 'papers') pendingPapers = true
+      else if (parts[0] === 'prompts') pendingPrompts = true
       else if (parts[0] === 'projects') {
         if (parts[1]) pendingProjects.add(parts[1])
         else allProjects = true
