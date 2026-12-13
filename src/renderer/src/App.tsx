@@ -695,63 +695,34 @@ export const App: React.FC = () => {
   }, [])
 
   const handleResolveProposal = useCallback(
-    async (projectId: string, node: ResearchNode, decision: 'apply' | 'dismiss') => {
-      const prop = node.proposal
-      if (!prop) return
-      if (decision === 'dismiss') {
-        const res = await mutate(() =>
-          window.ideas.patchNode(projectId, node.id, { expect: node.rev, set: { proposal: null } }, '保留原状（忽略建议）')
-        )
-        if (res) showToast('已保留原状并移出待复核')
-        return
-      }
-      if (prop.action === 'freeze' || prop.action === 'unfreeze') {
-        const freeze = prop.action === 'freeze'
-        const res = await mutate(() =>
-          window.ideas.patchNode(
-            projectId,
-            node.id,
-            { expect: node.rev, set: { frozen: freeze, proposal: null } },
-            freeze ? '确认冻结' : '确认解冻'
-          )
-        )
-        if (res) showToast(freeze ? '已确认冻结（保留原状态，⌘Z 可撤销）' : '已确认解冻')
-        return
-      }
-      if (prop.action === 'adopt') {
-        const res = await mutate(() =>
-          window.ideas.patchNode(projectId, node.id, { expect: node.rev, set: { status: 'merged', proposal: null } }, '确认采纳')
-        )
-        if (res) showToast('已确认采纳')
-        return
-      }
-      if (prop.action === 'abandon') {
-        const reason = prop.summary.trim() || node.failureReason || '经复核决定放弃'
-        const res = await mutate(() =>
-          window.ideas.patchNode(
-            projectId,
-            node.id,
-            { expect: node.rev, set: { status: 'abandoned', failureReason: reason, proposal: null } },
-            '确认放弃'
-          )
-        )
-        if (res) showToast('已确认放弃并记录原因')
-        return
-      }
-      // branch / revisit / review: clear proposal and jump to node on canvas
+    async (projectId: string, node: ResearchNode, decision: number | 'dismiss', topic?: string, note?: string) => {
       const res = await mutate(() =>
-        window.ideas.patchNode(projectId, node.id, { expect: node.rev, set: { proposal: null } }, '处理待复核建议')
+        window.ideas.patchNode(
+          projectId,
+          node.id,
+          {
+            expect: node.rev,
+            resolveProposal: decision,
+            ...(topic ? { proposalTopic: topic } : {}),
+            decisionNote: note
+          },
+          '复核建议'
+        )
       )
-      if (res) {
-        if (prop.action === 'branch' || prop.action === 'revisit') {
-          handleOpenNodeFromTable(projectId, node.id, false)
-          showToast(prop.action === 'branch' ? '已定位到节点，按 Tab 可另起新版本' : '已定位到节点')
-        } else {
-          showToast('已标记为已阅')
-        }
+      if (!res) return
+      if (res.createdNodeId) {
+        const created = res.project.nodes.find((n) => n.id === res.createdNodeId)
+        setEditingTarget(null)
+        setActiveProjectId(projectId)
+        setView('canvas')
+        setSelectedNodeId(res.createdNodeId)
+        setFocusNode({ nodeId: res.createdNodeId, nonce: Date.now() })
+        showToast(`已新建分支「${created?.title ?? res.createdNodeId}」（⌘Z 可撤销）`)
+      } else {
+        showToast(decision === 'dismiss' ? '已保留原状并归档该项建议' : '已执行并归档该项决定')
       }
     },
-    [mutate, showToast, handleOpenNodeFromTable]
+    [mutate, showToast]
   )
 
   const handleSaveNode = useCallback(
@@ -1201,7 +1172,7 @@ export const App: React.FC = () => {
       : view === 'canvas' && activeProject
         ? '当前课题 ' + activeProject.id + '。'
         : ''
-    return '请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先用 brief 读当前判断与进展，再按需深读相关节点，按我的指示维护，在本会话反馈。'
+    return '请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先用 brief 读当前判断、进展与决定，再按需用 read 深读单卡，按我的指示维护，在本会话反馈。'
   }
 
   const handleHandoffNodeById = async (projectId: string, nodeId: string): Promise<void> => {
@@ -1475,7 +1446,7 @@ export const App: React.FC = () => {
           }}
           onHandoff={() => copyHandoff(editingNode)}
           onSave={handleSaveNode}
-          onResolveProposal={(n, decision) => handleResolveProposal(activeProject.id, n, decision)}
+          onResolveProposal={(n, decision, topic, note) => handleResolveProposal(activeProject.id, n, decision, topic, note)}
           onDelete={handleDeleteNode}
           onFork={handleForkNode}
           onCopyBranchContext={handleCopyBranchContext}

@@ -18,7 +18,21 @@ export type NodeStatus = 'active' | 'promising' | 'paused' | 'abandoned' | 'merg
 
 export type ProposalAction = 'freeze' | 'unfreeze' | 'adopt' | 'abandon' | 'branch' | 'revisit' | 'review'
 
+export interface DecisionEntry {
+  at: string
+  action: string
+  note?: string
+  proposals?: NodeProposal[]
+  chosen?: number
+  previousJudgment?: string
+  judgment?: string
+}
+
 export interface NodeProposal {
+  id?: string
+  topic?: string
+  title?: string
+  author?: string
   action: ProposalAction
   summary: string
   basis?: string[]
@@ -282,6 +296,14 @@ export interface NodeFieldsPatch {
 }
 
 export interface NodePatch {
+  resolveProposal?: number | 'dismiss'
+  /** Restrict resolveProposal / dismiss to a single decision topic so sibling independent decisions stay intact */
+  proposalTopic?: string
+  /** Replace an existing pending proposal by id (or 1-based index) */
+  replaceProposal?: string
+  /** Silently drop an expired/superseded proposal by id (or 'all') without logging a researcher decision */
+  dropProposal?: string
+  decisionNote?: string
   expect?: string
   review?: string[]
   summary?: string
@@ -327,6 +349,8 @@ export interface ChangeRecord {
 export interface MutationResult {
   record: ChangeRecord
   project: ProjectRecord
+  /** Populated when resolving a `branch` proposal creates a new derived Idea node */
+  createdNodeId?: string
 }
 
 export interface CreateNodeResult extends MutationResult {

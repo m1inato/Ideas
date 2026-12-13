@@ -17,6 +17,8 @@ ideas list
 ideas list --project online
 ideas list --papers
 ideas create idea --project online --file report.md --summary "一句核心主张"
+ideas brief online/n03 --json
+ideas read online/n03 --json
 ideas context online/n03 --json
 ideas link online/n03 --paper paper-id
 ideas link online/n03 --paper paper-id --remove
@@ -29,7 +31,7 @@ ideas record online/n07 --file result.md --json
 ideas update online/n03 --file revised.md --expect "$REV" --review "$KEY"
 ~~~
 
-示例 ID 需换为命令返回的完整文件名去掉 .md。context --json 的 body 仅含当前正文，context 是只读关联材料，rev 是文件指纹。把修订后的 body 写到单独文件并传回对应 rev。更新主张可加 --summary，普通修订省略 --review。归档后复核写回用 pending 中实际处理过的键，多个键重复传 --review。重复导入同一原稿返回已有 ID。同轮相同回传去重，不同内容保留为差异稿。
+示例 ID 需换为命令返回的完整文件名去掉 .md。先用 brief 了解判断与进展，用 read 单独读取卡片与历史决定，需完整分支时才用 context。read 和 context 的 body 仅含当前正文，context 是只读关联材料，rev 是文件指纹。把修订后的 body 写到单独文件并传回对应 rev。更新主张可加 --summary，普通修订省略 --review。归档后复核写回用 pending 中实际处理过的键，多个键重复传 --review。重复导入同一原稿返回已有 ID。同轮相同回传去重，不同内容保留为差异稿。
 
 节点与画布由 App 和 CLI 共享跨进程锁。保存前复核内容，临时文件原子替换。旧版修订返回非零退出码与当前指纹、候选稿位置。冲突时读取新稿再合并。部分成功时先核对已保存路径。导出文件须选未占用的路径。重命名或删除交接目标后保留回传原件，先核对下发身份。用第三方编辑器时避免在保存同一瞬间写入同一份文件，外部编辑器不参与锁。
 

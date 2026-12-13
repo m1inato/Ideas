@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile, realpath, access } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PaperRecord, ProjectRecord, ResearchNode } from '../shared/types'
-import { isWork, nodeById, owners, pendingFor, receipts } from '../shared/research'
+import { localDay, isWork, nodeById, owners, pendingFor, receipts } from '../shared/research'
 import { atomicWrite, isInside, verifyRevision } from './fsutil'
 import { compileBranchContext } from './context'
 import { PartialWrite, updateBody, type VaultCtx } from './vault'
@@ -103,7 +103,7 @@ export async function record(ctx: VaultCtx, p: ProjectRecord, id: string, raw: s
   if (!duplicate) {
     const versions = Object.fromEntries(ideas.map((i) => [i.id, i.snapshotRev]))
     const body = work.body + [
-      '\n', '## ' + (variant ? '同轮差异稿' : '工作回传') + ' · ' + new Date().toISOString().slice(0, 10),
+      '\n', '## ' + (variant ? '同轮差异稿' : '工作回传') + ' · ' + localDay(new Date().toISOString()),
       '[下发快照](handoffs/' + run + '.md) · ' + ideas.map((i) => i.id + '@' + i.snapshotRev).join('、'), '',
       '<!-- ideas-result ' + key + ' ' + encodeURIComponent(id) + ' ' + encodeURIComponent(JSON.stringify(versions)) + ' -->',
       report, '<!-- /ideas-result -->', ''

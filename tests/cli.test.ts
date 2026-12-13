@@ -72,6 +72,60 @@ it('persists discussion summaries, abandonment rules, brief layering, judgment, 
     const reopened = run('update', ref, '--expect', repeated.rev, '--status', 'active')
     expect(reopened.ok).toBe(true)
     expect(update(reopened.rev).error).toContain('--failure')
+
+    // Thesis-replay regression:
+    // 1) Same author supersedes stale route proposal; different author stays side-by-side on route
+    // 2) Independent branch proposal coexists with route freeze; resolving freeze keeps branch; resolving branch creates real Idea node
+    // 3) --drop silently clears an expired proposal; direct update --freeze auto-clears fulfilled route proposal
+    const dec2 = run('propose', ref, '--author', 'Astra', '--action', 'freeze', '--reason', '12/2 筛选不稳，建议先不跑三步回报', '--basis', w1.id)
+    expect(dec2.proposals).toHaveLength(1)
+    const dec12 = run('propose', ref, '--author', 'Astra', '--action', 'freeze', '--reason', '12/12 保留在线筛选路线的冻结建议', '--basis', w1.id, '--basis', w2.id)
+    expect(dec12.proposals).toHaveLength(1) // superseded stale Dec 2 wording!
+    expect(dec12.proposals[0].summary).toContain('12/12')
+
+    const secondModel = run('propose', ref, '--author', 'SecondReviewer', '--action', 'adopt', '--reason', '二审建议保留', '--basis', w1.id)
+    expect(secondModel.proposals).toHaveLength(2) // multi-model opinions on same 'route' topic coexist
+
+    const demoBranch = run(
+      'propose', ref,
+      '--author', 'Astra',
+      '--action', 'branch',
+      '--title', '示范回放独立方向',
+      '--reason', '混入示范回放后 AUC 升至 0.703，建议独立分支研究',
+      '--basis', w1.id
+    )
+    expect(demoBranch.proposals).toHaveLength(3)
+    const branchPropId = demoBranch.proposals.find((x: { action: string }) => x.action === 'branch').id
+
+    // Resolving freeze (topic 'route') freezes root and clears ONLY the 2 route opinions, keeping demoBranch intact!
+    const afterFreeze = run('propose', ref, '--pick', '1', '--expect', demoBranch.rev)
+    expect(afterFreeze.ok).toBe(true)
+    expect(afterFreeze.frozen).toBe(true)
+    expect(afterFreeze.proposals).toHaveLength(1)
+    expect(afterFreeze.proposals[0].id).toBe(branchPropId)
+
+    // Resolving branch proposal ACTUALLY creates the new derived Idea node with triggeredBy!
+    const afterBranch = run('propose', ref, '--pick', branchPropId, '--expect', afterFreeze.rev)
+    expect(afterBranch.ok).toBe(true)
+    expect(afterBranch.createdNodeId).toBeTruthy()
+    expect(afterBranch.proposals).toBeUndefined()
+    const createdBranch = run('read', `${p}/${afterBranch.createdNodeId}`)
+    expect(createdBranch.title).toBe('示范回放独立方向')
+    expect(createdBranch.parents).toEqual([root.id])
+    expect(createdBranch.triggeredBy).toEqual([w1.id])
+
+    // --drop removes expired proposal silently; direct update --unfreeze auto-clears fulfilled unfreeze route proposal
+    const staleRev = run('propose', ref, '--author', 'Astra', '--action', 'review', '--reason', '已过期的临时提醒')
+    const staleId = staleRev.proposals[0].id
+    const dropped = run('propose', ref, '--drop', staleId, '--expect', staleRev.rev)
+    expect(dropped.ok).toBe(true)
+    expect(dropped.proposals).toBeUndefined()
+
+    const unfreezeProp = run('propose', ref, '--author', 'Astra', '--action', 'unfreeze', '--reason', '有新证据建议解冻')
+    const directUnfreeze = run('update', ref, '--expect', unfreezeProp.rev, '--unfreeze')
+    expect(directUnfreeze.ok).toBe(true)
+    expect(directUnfreeze.frozen).toBeUndefined()
+    expect(directUnfreeze.proposals).toBeUndefined() // auto-cleared fulfilled route proposal without 2nd confirmation!
   } finally {
     rmSync(vault, { recursive: true, force: true })
   }

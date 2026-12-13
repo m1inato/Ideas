@@ -58,7 +58,7 @@ import type {
   ResearchNode
 } from '../../../shared/types'
 import { cardMediaHeight, cardMediaItems, type CardMediaItem } from '../lib/cardMedia'
-import { isDiscussion, isWork, proposalActionLabel } from '../../../shared/research'
+import { isDiscussion, isWork, proposalGroups, proposalsFor, proposalActionLabel } from '../../../shared/research'
 import { firstParagraph, cardPreview } from '../lib/cardText'
 import { hasFiles } from '../lib/files'
 import {
@@ -428,10 +428,18 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ id, dat
             e.stopPropagation()
             onEdit(node.id)
           }}
-          title={`Agent ${proposalActionLabel(node.proposal.action).badge}：${node.proposal.summary}（点击打开复核）`}
+          title={proposalsFor(node).map((p) => p.author + ' · ' + proposalActionLabel(p.action).badge + ' · ' + p.summary).join('\n')}
         >
-          <span>{proposalActionLabel(node.proposal.action).badge}</span>
-          <span className="truncate">{node.proposal.summary}</span>
+          {proposalGroups(node).length > 1 ? (
+            <span>{proposalGroups(node).length} 项独立决定待复核</span>
+          ) : proposalsFor(node).length > 1 ? (
+            <span>{proposalsFor(node).length} 条意见待复核</span>
+          ) : (
+            <>
+              <span>{proposalActionLabel(node.proposal.action).badge}</span>
+              <span className="truncate">{node.proposal.title || node.proposal.summary}</span>
+            </>
+          )}
         </button>
       )}
 

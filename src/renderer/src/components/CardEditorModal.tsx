@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronRight, ClipboardCopy, Copy, FolderOpen, GitFork, Link2, Snowflake, Trash2, X } from 'lucide-react'
 import { NODE_STATUSES, nodeStatusOption, normalizeNodeStatus } from '../../../shared/status'
-import { imagePaths, isDiscussion, isIdea, isWork, pendingFor, proposalActionLabel, sourceOf, worksForIdea } from '../../../shared/research'
+import { imagePaths, isDiscussion, isIdea, isWork, pendingFor, localDay, decisionsFor, progressAt, workResult, sourceOf, worksForIdea } from '../../../shared/research'
 import type { ProjectRecord, NodeType, ResearchNode, SaveNodeResult } from '../../../shared/types'
 import { errMsg, fileBytes, hasFiles, imageExt, isImageFile } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
+import { DecisionHistory, ProposalPanel } from './ProposalPanel'
 import { MetricChips } from './MetricChips'
 import { NodeMetaPanel } from './NodeMetaPanel'
 import { StatusMenu } from './StatusMenu'
@@ -17,7 +18,7 @@ interface CardEditorModalProps {
   onNavigate: (nodeId: string) => void
   onHandoff: () => Promise<void>
   onSave: (draft: ResearchNode, baseRev: string) => Promise<SaveNodeResult | null>
-  onResolveProposal: (node: ResearchNode, decision: 'apply' | 'dismiss') => Promise<void>
+  onResolveProposal: (node: ResearchNode, decision: number | 'dismiss', topic?: string, note?: string) => Promise<void>
   onDelete: (nodeId: string) => Promise<void>
   onFork: (node: ResearchNode) => Promise<void>
   onCopyBranchContext: (nodeId: string) => Promise<void>
@@ -271,7 +272,8 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   const isMindmap = project.kind === 'mindmap'
   const isResearchIdea = !isMindmap && isIdea(draft)
   const ideaWorks = isResearchIdea ? worksForIdea(project, draft.id) : []
-  const showProgressStrip = isResearchIdea && (Boolean(draft.judgment?.trim()) || ideaWorks.length > 0 || viewMode !== 'preview')
+  const openEvidence = async (id: string) => { if (await commitSave()) onNavigate(id) }
+  const showProgressStrip = isResearchIdea && (decisionsFor(draft).length > 0 || Boolean(draft.judgment?.trim()) || ideaWorks.length > 0 || viewMode !== 'preview')
   const nodeTypeOptions =
     isMindmap || draft.type === 'milestone' ? ALL_NODE_TYPES : RESEARCH_NODE_TYPES
   const summary = typeof draft.extra?.summary === 'string' ? draft.extra.summary : ''
@@ -381,50 +383,11 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
         )}
 
         {!isMindmap && draft.proposal && (
-          <div className={`editor-proposal-banner action-${draft.proposal.action}`}>
-            <div className="editor-proposal-text">
-              <span className={`review-action-badge action-${draft.proposal.action}`}>
-                Agent · {proposalActionLabel(draft.proposal.action).badge}
-              </span>
-              <span>{draft.proposal.summary}</span>
-              {(draft.proposal.basis ?? []).map((bid) => {
-                const bn = project.nodes.find((x) => x.id === bid)
-                return (
-                  <button
-                    key={bid}
-                    type="button"
-                    className="review-basis-chip"
-                    onClick={async () => {
-                      if (await commitSave()) onNavigate(bid)
-                    }}
-                  >
-                    → {bn ? bn.title : bid}
-                  </button>
-                )
-              })}
-            </div>
-            <div className="editor-proposal-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-xs"
-                onClick={async () => {
-                  if (!(await commitSave())) return
-                  await onResolveProposal(draftRef.current, 'apply')
-                }}
-              >
-                <Check size={12} /> {proposalActionLabel(draft.proposal.action).applyLabel}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                onClick={async () => {
-                  if (!(await commitSave())) return
-                  await onResolveProposal(draftRef.current, 'dismiss')
-                }}
-              >
-                <X size={12} /> 继续研究
-              </button>
-            </div>
+          <div className="editor-proposal-banner">
+            <ProposalPanel key={draft.id} node={draft} project={project} open={openEvidence}
+              resolve={async (choice, topic, note) => {
+                if (await commitSave()) await onResolveProposal(draftRef.current, choice, topic, note)
+              }} />
           </div>
         )}
 
@@ -442,6 +405,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
             (viewMode !== 'preview' || (dirty && summary !== node.extra?.summary && typeof draft.extra?.summary === 'string') || (summary.trim() && ![result, draft.title, draft.body].some((s) => s.trim() === summary.trim()))) &&
             editField('summary', summary, '卡片摘要')}
 
+          {!isMindmap && !isResearchIdea && <DecisionHistory nodes={[draft]} project={project} open={openEvidence} />}
           {showProgressStrip && (
             <div className={`idea-progress-strip ${progressOpen ? 'is-open' : ''}`}>
               <button
@@ -459,7 +423,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
                       : '暂无当前判断（可由 Agent 维护或点击补充）'}
                 </span>
                 <span className="idea-progress-meta">
-                  {draft.judgmentAt ? `${draft.judgmentAt.slice(5, 10).replace('-', '/')} · ` : ''}
+                  {draft.judgmentAt ? `${localDay(draft.judgmentAt).slice(5, 10).replace('-', '/')} · ` : ''}
                   {ideaWorks.length} 项工作
                 </span>
               </button>
@@ -469,7 +433,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
                   <div className="idea-judgment-box">
                     <div className="idea-judgment-head">
                       <span>当前判断（由 Agent 维护，也可直接微调）</span>
-                      {draft.judgmentAt && <span>更新于 {draft.judgmentAt.slice(0, 10)}</span>}
+                      {draft.judgmentAt && <span>更新于 {localDay(draft.judgmentAt)}</span>}
                     </div>
                     <textarea
                       className="zen-summary-input idea-judgment-input"
@@ -479,13 +443,14 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
                     />
                   </div>
 
+                  <DecisionHistory nodes={[draft, ...ideaWorks]} project={project} open={openEvidence} />
                   {ideaWorks.length > 0 && (
                     <div className="idea-work-timeline">
                       {ideaWorks.map((w) => {
                         const wStatus = nodeStatusOption(w.status)
-                        const wRes = typeof w.extra?.result === 'string' && w.extra.result.trim() ? w.extra.result.trim() : ''
+                        const wRes = workResult(w)
                         const wSum = typeof w.extra?.summary === 'string' && w.extra.summary.trim() ? w.extra.summary.trim() : ''
-                        const wDate = w.updatedAt ? w.updatedAt.slice(5, 10).replace('-', '/') : ''
+                        const wDate = localDay(progressAt(w)).slice(5, 10).replace('-', '/')
                         return (
                           <button
                             key={w.id}

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { ArrowRight, BookOpen, CheckCircle2, Download, ExternalLink, FolderGit2, GitFork, Network, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { proposalGroups } from '../../../shared/research'
 import { PROJECT_STATUSES } from '../../../shared/status'
 import type {
   MetricEntry,
@@ -25,7 +26,7 @@ interface IdeaTableViewProps {
   activeProjectId: string | null
   onOpenProjectCanvas: (projectId: string) => void
   onOpenNode: (projectId: string, nodeId: string, openEditor?: boolean) => void
-  onResolveProposal: (projectId: string, node: ResearchNode, decision: 'apply' | 'dismiss') => Promise<void>
+  onResolveProposal: (projectId: string, node: ResearchNode, decision: number | 'dismiss', topic?: string, note?: string) => Promise<void>
   onHandoffNode: (projectId: string, nodeId: string) => Promise<void>
   onCreateProject: (input: { title: string; kind?: ProjectKind; coreIdea?: string; status?: ProjectStatus; papers?: string[] }) => Promise<ProjectRecord | null>
   onUpdateProject: (projectId: string, patch: { title?: string; coreIdea?: string; status?: ProjectStatus }) => Promise<void>
@@ -86,7 +87,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   const [promptCreateSignal, setPromptCreateSignal] = useState(0)
 
   const reviewCount = useMemo(
-    () => projects.reduce((sum, p) => sum + p.nodes.filter((n) => Boolean(n.proposal)).length, 0),
+    () => projects.reduce((sum, p) => sum + p.nodes.reduce((nSum, n) => nSum + proposalGroups(n).length, 0), 0),
     [projects]
   )
   const [paperSort, setPaperSort] = useState<'recent' | 'year' | 'title'>('recent')
@@ -375,7 +376,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                       const isEditingIdea = editProj?.id === proj.id && editProj.field === 'coreIdea'
                       const metrics = headlineMetrics(proj)
                       const paperCount = linkedPaperCount(proj)
-                      const pendingProposals = proj.nodes.filter((n) => Boolean(n.proposal)).length
+                      const pendingProposals = proj.nodes.reduce((sum, n) => sum + proposalGroups(n).length, 0)
                       return (
                         <tr
                           key={proj.id}

@@ -1,4 +1,4 @@
-import { isWork, receipts } from '../../../shared/research'
+import { isWork, workResult } from '../../../shared/research'
 import type { ResearchNode } from '../../../shared/types'
 
 export type CardTextBlock =
@@ -86,9 +86,7 @@ export function firstParagraph(body: string, title = ''): string {
 }
 
 export function cardPreview(n: ResearchNode): string {
-  const latest = isWork(n) ? receipts(n).filter((r) => r.work === n.id).at(-1) : undefined
-  const result = isWork(n) && typeof n.extra?.result === 'string' ? n.extra.result : ''
+  const result = isWork(n) ? workResult(n) : ''
   const summary = typeof n.extra?.summary === 'string' ? n.extra.summary : ''
-  if (latest) return firstParagraph(latest.body, n.title)
   return firstParagraph(result, n.title) || firstParagraph(summary, n.title) || firstParagraph(n.body, n.title)
 }

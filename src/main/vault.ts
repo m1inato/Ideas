@@ -4,7 +4,23 @@ import { isDeepStrictEqual } from 'node:util'
 import { realpath, lstat } from 'node:fs/promises'
 import lockfile from 'proper-lockfile'
 import { computeAutoLayout, computeResearchLayout, DISCUSSION_NODE_W, PAPER_NODE_W, PAPER_NODE_H, estimatedHeight, nearby, subtreeRightEdge } from '../shared/layout'
-import { isDiscussion, isIdea, isWork, nodeById, owners, pendingFor, PROPOSAL_ACTIONS, receipts } from '../shared/research'
+import { nodeStatusOption } from '../shared/status'
+import {
+  deriveBranchTitle,
+  proposalsFor,
+  proposalTopic,
+  decisionsFor,
+  progressAt,
+  proposalActionLabel,
+  isDiscussion,
+  isIdea,
+  isWork,
+  nodeById,
+  owners,
+  pendingFor,
+  PROPOSAL_ACTIONS,
+  receipts
+} from '../shared/research'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
@@ -198,10 +214,17 @@ function sanitizeProposal(input: unknown): NodeProposal | undefined {
   const action: ProposalAction = rawAction && PROPOSAL_ACTIONS.includes(rawAction) ? rawAction : 'review'
   const summary = (asString(input.summary) ?? '').trim()
   if (!summary) return undefined
+  const id = asString(input.id)?.trim() || undefined
+  const topic = asString(input.topic)?.trim() || undefined
+  const title = asString(input.title)?.trim() || undefined
   const basis = unique(asStringArray(input.basis))
   const createdAt = asString(input.createdAt) ?? nowIso()
   return {
+    ...(id ? { id } : {}),
+    ...(topic ? { topic } : {}),
+    ...(title ? { title } : {}),
     action,
+    author: asString(input.author)?.trim() || 'Agent',
     summary,
     ...(basis.length > 0 ? { basis } : {}),
     createdAt
@@ -506,9 +529,6 @@ function applyPatch(node: ResearchNode, patch: NodePatch, all: ResearchNode[]): 
     out.judgmentAt = j ? (s.judgmentAt || nowIso()) : undefined
   } else if (s.judgmentAt !== undefined) {
     out.judgmentAt = s.judgmentAt || undefined
-  }
-  if (s.proposal !== undefined) {
-    out.proposal = s.proposal ? sanitizeProposal(s.proposal) : undefined
   }
   if (typeof s.body === 'string') out.body = s.body
   for (const key of ['gitBranch', 'gitCommit', 'failureReason'] as const) {
@@ -996,6 +1016,235 @@ export async function preserveDraft(ctx: VaultCtx, projectId: string, nodeId: st
   return path
 }
 
+function writeProposals(next: NodeContent, extra: Record<string, unknown>, list: NodeProposal[]): void {
+  next.proposal = list[0]
+  extra.otherProposals = list.length > 1 ? list.slice(1) : undefined
+}
+
+function nextProposalId(existing: NodeProposal[]): string {
+  let max = 0
+  for (const p of existing) {
+    const m = /^p(\d+)$/.exec(p.id ?? '')
+    if (m) max = Math.max(max, Number(m[1]))
+  }
+  return `p${max + 1}`
+}
+
+function matchProposalRef(list: NodeProposal[], ref: string): number {
+  const byId = list.findIndex((p) => p.id === ref)
+  if (byId >= 0) return byId
+  const num = Number(ref)
+  if (Number.isInteger(num) && num >= 1 && num <= list.length) return num - 1
+  return -1
+}
+
+// Manage independent decision groups on a node while preserving multi-model opinions per topic.
+function updateReview(
+  node: ResearchNode,
+  next: NodeContent,
+  patch: NodePatch,
+  extra: Record<string, unknown>
+): { branchProposal?: NodeProposal; note?: string } {
+  const pending = proposalsFor(node)
+  if (
+    (patch.set?.proposal !== undefined || patch.resolveProposal !== undefined || patch.dropProposal !== undefined) &&
+    node.extra?.otherProposals !== undefined &&
+    (!Array.isArray(node.extra.otherProposals) || pending.length !== node.extra.otherProposals.length + 1)
+  ) {
+    throw new Error('意见记录格式异常，请先核对原卡 ' + node.id)
+  }
+
+  let list = [...pending]
+  let listChanged = false
+
+  // 1. Silent drop of expired / obsolete proposal(s)
+  if (patch.dropProposal !== undefined) {
+    if (patch.dropProposal === 'all') {
+      if (list.length > 0) {
+        list = []
+        listChanged = true
+      }
+    } else {
+      const idx = matchProposalRef(list, patch.dropProposal)
+      if (idx < 0) throw new Error('未找到要清理的建议：' + patch.dropProposal)
+      list.splice(idx, 1)
+      listChanged = true
+    }
+  }
+
+  // 2. Incoming proposal: supersede same author+topic (or explicit --replace) instead of piling up stale items
+  const incoming = sanitizeProposal(patch.set?.proposal)
+  if (incoming) {
+    const id = incoming.id || nextProposalId(list)
+    const normalized: NodeProposal = {
+      ...incoming,
+      id,
+      topic: incoming.topic || proposalTopic({ ...incoming, id }, list.length)
+    }
+    if (patch.replaceProposal) {
+      const idx = matchProposalRef(list, patch.replaceProposal)
+      if (idx < 0) throw new Error('未找到要替换的建议：' + patch.replaceProposal)
+      const prev = list[idx]
+      list[idx] = { ...normalized, id: prev.id || normalized.id, topic: incoming.topic || prev.topic || normalized.topic }
+      listChanged = true
+    } else {
+      const sameAuthorTopic = list.findIndex(
+        (p, i) => (p.author || 'Agent') === (normalized.author || 'Agent') && proposalTopic(p, i) === normalized.topic
+      )
+      if (sameAuthorTopic >= 0) {
+        const prev = list[sameAuthorTopic]
+        const duplicate =
+          prev.action === normalized.action &&
+          prev.summary === normalized.summary &&
+          prev.title === normalized.title &&
+          isDeepStrictEqual(prev.basis, normalized.basis)
+        if (!duplicate) {
+          list[sameAuthorTopic] = { ...normalized, id: prev.id || normalized.id }
+          listChanged = true
+        }
+      } else {
+        const duplicate = list.some(
+          (p) =>
+            p.action === normalized.action &&
+            p.summary === normalized.summary &&
+            p.title === normalized.title &&
+            p.author === normalized.author &&
+            isDeepStrictEqual(p.basis, normalized.basis)
+        )
+        if (!duplicate) {
+          list.push(normalized)
+          listChanged = true
+        }
+      }
+    }
+  }
+
+  if (listChanged) writeProposals(next, extra, list)
+
+  // 3. Explicit resolution / dismissal (scoped to the chosen proposal's topic!)
+  const choice = patch.resolveProposal ?? (patch.set?.proposal === null ? 'dismiss' : undefined)
+  const note = patch.decisionNote?.trim()
+  let resolvedGroup: NodeProposal[] = []
+  let chosenInGroup: number | undefined
+  let branchProposal: NodeProposal | undefined
+
+  if (choice !== undefined && list.length) {
+    const selected = choice === 'dismiss' ? undefined : list[choice]
+    if (choice !== 'dismiss' && !selected) throw new Error('请选择当前待复核意见')
+    const targetTopic =
+      selected ? (patch.proposalTopic || proposalTopic(selected, choice as number)) : patch.proposalTopic?.trim()
+
+    if (selected) {
+      if (isDiscussion(node) && ['adopt', 'abandon'].includes(selected.action)) throw new Error('讨论不设路线状态')
+      switch (selected.action) {
+        case 'freeze':
+          next.frozen = true
+          break
+        case 'unfreeze':
+          next.frozen = undefined
+          break
+        case 'adopt':
+          next.status = 'merged'
+          break
+        case 'abandon':
+          next.status = 'abandoned'
+          next.failureReason = note || selected.summary
+          break
+        case 'branch':
+          branchProposal = selected
+          break
+      }
+    }
+
+    if (targetTopic) {
+      const remaining: NodeProposal[] = []
+      list.forEach((p, idx) => {
+        if (proposalTopic(p, idx) === targetTopic) {
+          if (selected && idx === choice) chosenInGroup = resolvedGroup.length
+          resolvedGroup.push(p)
+        } else {
+          remaining.push(p)
+        }
+      })
+      if (resolvedGroup.length === 0) throw new Error('未找到对应主题的待复核意见')
+      list = remaining
+    } else {
+      resolvedGroup = list
+      list = []
+    }
+    writeProposals(next, extra, list)
+  } else if (choice !== undefined && choice !== 'dismiss') {
+    throw new Error('当前没有待复核意见')
+  }
+
+  // 4. Auto-sync chat/direct decisions: if researcher already froze/adopted/abandoned via `update`,
+  // automatically archive the fulfilled `'route'` proposal without requiring a second click in the UI!
+  if (choice === undefined && !incoming && patch.dropProposal === undefined && list.length > 0) {
+    const fulfilledAction: ProposalAction | null =
+      next.frozen && !node.frozen
+        ? 'freeze'
+        : !next.frozen && node.frozen
+          ? 'unfreeze'
+          : next.status === 'merged' && node.status !== 'merged'
+            ? 'adopt'
+            : next.status === 'abandoned' && node.status !== 'abandoned'
+              ? 'abandon'
+              : null
+    if (fulfilledAction) {
+      const hasMatchingRoute = list.some((p, i) => proposalTopic(p, i) === 'route' && p.action === fulfilledAction)
+      if (hasMatchingRoute) {
+        const remaining: NodeProposal[] = []
+        list.forEach((p, i) => {
+          if (proposalTopic(p, i) === 'route') {
+            if (chosenInGroup === undefined && p.action === fulfilledAction) chosenInGroup = resolvedGroup.length
+            resolvedGroup.push(p)
+          } else {
+            remaining.push(p)
+          }
+        })
+        list = remaining
+        writeProposals(next, extra, list)
+      }
+    }
+  }
+
+  const changes: string[] = []
+  if (next.status !== node.status) changes.push(nodeStatusOption(next.status).label)
+  if (!!next.frozen !== !!node.frozen) changes.push(next.frozen ? '冻结' : '解冻')
+  const judgmentChanged = next.judgment !== node.judgment
+  if (judgmentChanged) changes.push(next.judgment ? '更新判断' : '清除判断')
+  const reviewed = resolvedGroup.length > 0
+  if (reviewed && !changes.length) {
+    changes.push(
+      chosenInGroup !== undefined ? proposalActionLabel(resolvedGroup[chosenInGroup].action).applyLabel : '保留原状'
+    )
+  }
+  if (!changes.length) return { branchProposal, note }
+  const log = decisionsFor(node)
+  if (node.extra?.decisions !== undefined && (!Array.isArray(node.extra.decisions) || log.length !== node.extra.decisions.length)) {
+    throw new Error('已有 decisions 字段格式不兼容，已保留原卡 ' + node.id)
+  }
+  extra.decisions = [
+    ...log,
+    {
+      at: next.updatedAt,
+      action: changes.join(' · '),
+      note: note || (next.status === 'abandoned' && node.status !== next.status ? next.failureReason : undefined),
+      ...(reviewed ? { proposals: resolvedGroup, chosen: chosenInGroup } : {}),
+      ...(judgmentChanged ? { previousJudgment: node.judgment, judgment: next.judgment } : {})
+    }
+  ]
+  return { branchProposal, note }
+}
+
+function trackProgress(node: ResearchNode, next: NodeContent, extra: Record<string, unknown>) {
+  if (!isWork(node)) return
+  const resultChanged = 'result' in extra
+  if (resultChanged) extra.resultReceipt = receipts(next).filter((r) => r.work === node.id).at(-1)?.key
+  const changed = resultChanged || next.body !== node.body || !isDeepStrictEqual(next.metrics, node.metrics)
+  extra.progressAt = changed ? next.updatedAt : progressAt(node)
+}
+
 async function patchNodeInternal(
   ctx: VaultCtx,
   projectId: string,
@@ -1037,6 +1286,8 @@ async function patchNodeInternal(
   const next = applyPatch(node, patch, project.nodes)
   const pins = (patch.addPapers ?? []).filter((id) => !project.canvas.pinnedPapers.includes(id))
   const extra: Record<string, unknown> = {}
+  next.updatedAt = nowIso()
+  const { branchProposal, note: branchNote } = updateReview(node, next, patch, extra)
   if (patch.summary !== undefined) extra.summary = patch.summary.trim() || undefined
   if (patch.result !== undefined) extra.result = patch.result ? patch.result.trim() || undefined : undefined
   if (patch.review?.length) {
@@ -1050,7 +1301,7 @@ async function patchNodeInternal(
   if (sameContent(next, contentOf(node)) && !Object.keys(extra).length && !pins.length) {
     return { ok: true, record: emptyRecord(projectId, label), project }
   }
-  next.updatedAt = nowIso()
+  trackProgress(node, next, extra)
   let after: ResearchNode
   try {
     const base = (await currentFrontmatter(node.filePath)) ?? {}
@@ -1061,6 +1312,39 @@ async function patchNodeInternal(
     throw error
   }
   const record: ChangeRecord = { projectId, label, nodes: node === after ? [] : [{ id: node.id, before: node, after }] }
+  let createdNodeId: string | undefined
+  if (branchProposal) {
+    const sourceIdea = isIdea(node) ? node : owners(project, node)[0] ?? node
+    const workTriggers = unique(
+      (branchProposal.basis ?? []).filter((bid) => {
+        const bn = project.nodes.find((x) => x.id === bid)
+        return Boolean(bn && isWork(bn))
+      })
+    )
+    const branchTitle = deriveBranchTitle(branchProposal)
+    const branchBody = [
+      '## 分支缘由',
+      '',
+      branchProposal.summary,
+      ...(branchNote ? ['', `> 研究者决定说明：${branchNote}`] : []),
+      ...(workTriggers.length ? ['', `依据工作：${workTriggers.join('、')}`] : []),
+      ''
+    ].join('\n')
+    const created = await createNodeImpl(ctx, {
+      projectId,
+      title: branchTitle,
+      type: 'hypothesis',
+      parents: [sourceIdea.id],
+      deriveFrom: sourceIdea.id,
+      triggeredBy: workTriggers.length > 0 ? workTriggers : undefined,
+      papers: [...sourceIdea.papers],
+      summary: branchProposal.summary,
+      body: branchBody
+    })
+    createdNodeId = created.nodeId
+    record.nodes.push(...created.record.nodes)
+    if (created.record.canvas) record.canvas = created.record.canvas
+  }
   if (pins.length) {
     const { alias } = await loadNodes(ctx, projectId)
     const { raw, canvas } = await readCanvas(ctx, projectId, alias)
@@ -1081,9 +1365,9 @@ async function patchNodeInternal(
     }
     const pinned = applyCanvasPatch(canvas, { positions, pinPapers: pins })
     await writeCanvas(ctx, projectId, raw, pinned)
-    record.canvas = { before: canvas, after: pinned }
+    record.canvas = { before: record.canvas?.before ?? canvas, after: pinned }
   }
-  return { ok: true, record, project: await mustLoadProject(ctx, projectId) }
+  return { ok: true, record, project: await mustLoadProject(ctx, projectId), ...(createdNodeId ? { createdNodeId } : {}) }
 }
 
 export function updateBody(ctx: VaultCtx, projectId: string, nodeId: string, body: string, expect: string,
@@ -1113,7 +1397,7 @@ async function patchNodeImpl(
 ): Promise<MutationResult> {
   const res = await patchNodeInternal(ctx, projectId, nodeId, patch, label, patch.expect)
   if (!res.ok) throw new Error('节点已变化，候选稿保存在 ' + res.candidate)
-  return { record: res.record, project: res.project }
+  return { record: res.record, project: res.project, ...(res.createdNodeId ? { createdNodeId: res.createdNodeId } : {}) }
 }
 
 async function saveNodeImpl(
@@ -1131,7 +1415,6 @@ async function saveNodeImpl(
     frozen: Boolean(node.frozen),
     judgment: node.judgment ?? null,
     judgmentAt: node.judgment ? (node.judgmentAt ?? null) : null,
-    proposal: node.proposal ?? null,
     body: node.body,
     gitBranch: node.gitBranch ?? null,
     gitCommit: node.gitCommit ?? null,
@@ -1276,7 +1559,7 @@ async function revertChangeImpl(ctx: VaultCtx, projectId: string, record: Change
     const base = cur ? ((await currentFrontmatter(cur.filePath)) ?? {}) : (change.before.extra ?? {})
     // These editable fields live outside NodeContent. Undo only fields changed by this edit.
     const extra: Record<string, unknown> = {}
-    for (const key of ['summary', 'result', 'reviewedResults']) {
+    for (const key of ['summary', 'result', 'reviewedResults', 'decisions', 'otherProposals', 'progressAt', 'resultReceipt']) {
       if (cur && !isDeepStrictEqual(cur.extra?.[key], change.before.extra?.[key])) extra[key] = change.before.extra?.[key]
     }
     const restored = await writeNode(ctx, projectId, change.id, contentOf(change.before), base, cur ?? undefined, extra)
@@ -1317,20 +1600,45 @@ async function setNodesFrozenImpl(
   const targetIds = unique(nodeIds.filter((id) => isSafeSegment(id)))
   const changes: NodeChange[] = []
   const now = nowIso()
-  for (const id of targetIds) {
-    const node = project.nodes.find((n) => n.id === id)
-    if (!node || Boolean(node.frozen) === frozen) continue
-    const next = contentOf(node)
-    next.frozen = frozen ? true : undefined
-    next.updatedAt = now
-    const base = (await currentFrontmatter(node.filePath)) ?? {}
-    const after = await writeNode(ctx, projectId, node.id, next, base, node)
-    changes.push({ id: node.id, before: node, after })
+  const originals = new Map<string, string>()
+  let refreshed: ProjectRecord
+  try {
+    for (const id of targetIds) {
+      const node = nodeById(project, id)
+      if (Boolean(node.frozen) === frozen) continue
+      const disk = await readCached(node.filePath)
+      if (!disk || disk.rev !== node.rev) throw new ChangedOnDisk(node.filePath, disk?.rev ?? null)
+      originals.set(node.filePath, disk.raw)
+      const next = contentOf(node)
+      next.frozen = frozen ? true : undefined
+      next.updatedAt = now
+      const extra: Record<string, unknown> = {}
+      updateReview(node, next, {}, extra)
+      trackProgress(node, next, extra)
+      const after = await writeNode(ctx, projectId, node.id, next, docOf(disk).data, node, extra)
+      changes.push({ id: node.id, before: node, after })
+    }
+    refreshed = await mustLoadProject(ctx, projectId)
+  } catch (error) {
+    const tx = transaction.getStore()
+    const failed: string[] = []
+    for (const { after } of changes.reverse()) {
+      if (!after) continue
+      try {
+        // Never overwrite intervening external edits when restoring the original bytes.
+        const rev = await atomicWrite(after.filePath, originals.get(after.filePath)!, after.rev)
+        fileCache.delete(after.filePath)
+        tx?.revisions.set(after.filePath, rev)
+        if (tx) tx.saved = tx.saved.filter((file) => file !== after.filePath)
+      } catch { failed.push(after.id) }
+    }
+    if (failed.length) throw new Error('批量操作回滚未完成，请核对 ' + failed.join('、') + '。' + String(error))
+    throw error
   }
   const label = frozen ? (changes.length > 1 ? `冻结 ${changes.length} 个节点` : '冻结节点') : (changes.length > 1 ? `解冻 ${changes.length} 个节点` : '解冻节点')
   return {
     record: { projectId, label, nodes: changes },
-    project: await mustLoadProject(ctx, projectId)
+    project: refreshed
   }
 }
 

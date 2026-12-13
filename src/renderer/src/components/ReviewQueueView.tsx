@@ -1,13 +1,14 @@
 import React, { useMemo } from 'react'
-import { ArrowUpRight, Check, CheckCircle2, ClipboardCopy, Inbox, Snowflake, X } from 'lucide-react'
-import { isIdea, pendingFor, proposalActionLabel, role } from '../../../shared/research'
+import { ArrowUpRight, CheckCircle2, ClipboardCopy, Inbox, Snowflake } from 'lucide-react'
+import { ProposalPanel } from './ProposalPanel'
+import { isIdea, proposalsFor, pendingFor, proposalActionLabel, role } from '../../../shared/research'
 import type { ProjectRecord, ResearchNode } from '../../../shared/types'
 
 interface ReviewQueueViewProps {
   projects: ProjectRecord[]
   query: string
   onOpenNode: (projectId: string, nodeId: string, openEditor?: boolean) => void
-  onResolveProposal: (projectId: string, node: ResearchNode, decision: 'apply' | 'dismiss') => Promise<void>
+  onResolveProposal: (projectId: string, node: ResearchNode, decision: number | 'dismiss', topic?: string, note?: string) => Promise<void>
   onHandoffNode: (projectId: string, nodeId: string) => Promise<void>
 }
 
@@ -38,7 +39,7 @@ export const ReviewQueueView: React.FC<ReviewQueueViewProps> = ({
     for (const p of projects) {
       for (const n of p.nodes) {
         if (n.proposal) {
-          const hay = [p.title, n.title, n.proposal.summary, proposalActionLabel(n.proposal.action).badge, ...(n.proposal.basis ?? [])]
+          const hay = [p.title, n.title, ...proposalsFor(n).flatMap((item) => [item.author, item.summary, proposalActionLabel(item.action).badge, ...(item.basis ?? [])])]
             .join(' ')
             .toLowerCase()
           if (!q || hay.includes(q)) propsList.push({ project: p, node: n })
@@ -55,7 +56,7 @@ export const ReviewQueueView: React.FC<ReviewQueueViewProps> = ({
         }
       }
     }
-    propsList.sort((a, b) => (b.node.proposal!.createdAt || '').localeCompare(a.node.proposal!.createdAt || ''))
+    propsList.sort((a, b) => (proposalsFor(b.node).at(-1)?.createdAt || '').localeCompare(proposalsFor(a.node).at(-1)?.createdAt || ''))
     return { proposals: propsList, receipts: receiptList }
   }, [projects, query])
 
@@ -76,11 +77,8 @@ export const ReviewQueueView: React.FC<ReviewQueueViewProps> = ({
       ) : (
         <div className="review-list">
           {proposals.map(({ project, node }) => {
-            const prop = node.proposal!
-            const meta = proposalActionLabel(prop.action)
-            const dateStr = prop.createdAt ? prop.createdAt.slice(5, 10).replace('-', '/') : ''
             return (
-              <article key={`${project.id}/${node.id}`} className={`review-item action-${prop.action}`}>
+              <article key={`${project.id}/${node.id}`} className={proposalsFor(node).length > 1 ? 'review-item' : 'review-item action-' + node.proposal!.action}>
                 <div className="review-item-head">
                   <div className="review-item-title-group">
                     <span className="review-proj-tag">{project.title}</span>
@@ -95,56 +93,12 @@ export const ReviewQueueView: React.FC<ReviewQueueViewProps> = ({
                       <span className="review-role-pill">{role(node)}</span>
                     </button>
                   </div>
-                  <div className="review-item-meta">
-                    <span className={`review-action-badge action-${prop.action}`}>{meta.badge}</span>
-                    {dateStr && <span className="review-date">{dateStr}</span>}
-                  </div>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => onOpenNode(project.id, node.id, false)}>
+                    <ArrowUpRight size={12} /> 画布定位
+                  </button>
                 </div>
-
-                <p className="review-item-summary">{prop.summary}</p>
-
-                <div className="review-item-foot">
-                  <div className="review-basis-list">
-                    {(prop.basis ?? []).map((bid) => {
-                      const bn = project.nodes.find((x) => x.id === bid)
-                      return (
-                        <button
-                          key={bid}
-                          type="button"
-                          className="review-basis-chip"
-                          onClick={() => onOpenNode(project.id, bid, true)}
-                          title={bn ? `查看依据：${bn.title}` : bid}
-                        >
-                          依据 → {bn ? bn.title : bid}
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <div className="review-item-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-xs"
-                      onClick={() => void onResolveProposal(project.id, node, 'apply')}
-                    >
-                      <Check size={12} /> {meta.applyLabel}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-xs"
-                      onClick={() => void onResolveProposal(project.id, node, 'dismiss')}
-                    >
-                      <X size={12} /> 保留原状
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-xs"
-                      onClick={() => onOpenNode(project.id, node.id, false)}
-                      title="在画布上查看该分支"
-                    >
-                      <ArrowUpRight size={12} /> 画布定位
-                    </button>
-                  </div>
-                </div>
+                <ProposalPanel node={node} project={project} open={(id) => onOpenNode(project.id, id, true)}
+                  resolve={(choice, topic, note) => onResolveProposal(project.id, node, choice, topic, note)} />
               </article>
             )
           })}
