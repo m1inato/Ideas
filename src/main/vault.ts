@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { realpath, lstat } from 'node:fs/promises'
 import lockfile from 'proper-lockfile'
 import { computeAutoLayout, computeResearchLayout, DISCUSSION_NODE_W, PAPER_NODE_W, PAPER_NODE_H, estimatedHeight, nearby, subtreeRightEdge } from '../shared/layout'
-import { isDiscussion, isIdea, isWork, nodeById, owners, pendingFor, receipts } from '../shared/research'
+import { isDiscussion, isIdea, isWork, nodeById, owners, pendingFor, PROPOSAL_ACTIONS, receipts } from '../shared/research'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
@@ -21,11 +21,13 @@ import type {
   MutationResult,
   NodeChange,
   NodePatch,
+  NodeProposal,
   NodeStatus,
   NodeType,
   ProjectKind,
   ProjectRecord,
   ProjectStatus,
+  ProposalAction,
   ResearchNode,
   RevertResult,
   SaveNodeResult
@@ -48,6 +50,10 @@ const NODE_KEYS = [
   'title',
   'type',
   'status',
+  'frozen',
+  'judgment',
+  'judgmentAt',
+  'proposal',
   'parents',
   'triggeredBy',
   'papers',
@@ -186,6 +192,22 @@ function sanitizeMetrics(input: unknown): MetricEntry[] {
     .filter((m) => m.key || m.value)
 }
 
+function sanitizeProposal(input: unknown): NodeProposal | undefined {
+  if (!isRecord(input)) return undefined
+  const rawAction = asString(input.action)?.trim() as ProposalAction | undefined
+  const action: ProposalAction = rawAction && PROPOSAL_ACTIONS.includes(rawAction) ? rawAction : 'review'
+  const summary = (asString(input.summary) ?? '').trim()
+  if (!summary) return undefined
+  const basis = unique(asStringArray(input.basis))
+  const createdAt = asString(input.createdAt) ?? nowIso()
+  return {
+    action,
+    summary,
+    ...(basis.length > 0 ? { basis } : {}),
+    createdAt
+  }
+}
+
 function sanitizeMedia(input: unknown): MediaAttachment[] {
   if (!Array.isArray(input)) return []
   return input
@@ -276,12 +298,20 @@ function nodeFromDoc(
   const rawTriggers = asStringArray(d.triggeredBy)
   const triggeredBy = unique(rawTriggers.map((p) => alias.get(p) ?? p)).filter((p) => p !== fileId)
   const fallbackTime = new Date(snap.mtimeMs).toISOString()
+  const frozen = d.frozen === true ? true : undefined
+  const judgment = asString(d.judgment)?.trim() || undefined
+  const judgmentAt = judgment ? asString(d.judgmentAt) : undefined
+  const proposal = sanitizeProposal(d.proposal)
   return {
     id: fileId,
     projectId,
     title: asString(d.title) ?? /^#\s+(.+)$/m.exec(doc.body)?.[1]?.trim() ?? fileId,
     type: String(d.type).toLowerCase() === 'work' ? 'experiment' : NODE_TYPES.includes(d.type as NodeType) ? (d.type as NodeType) : 'hypothesis',
     status: NODE_STATUS_LIST.includes(d.status as NodeStatus) ? (d.status as NodeStatus) : 'active',
+    ...(frozen ? { frozen } : {}),
+    ...(judgment ? { judgment } : {}),
+    ...(judgmentAt ? { judgmentAt } : {}),
+    ...(proposal ? { proposal } : {}),
     parents: unique(rawParents.map((p) => alias.get(p) ?? p)).filter((p) => p !== fileId),
     ...(triggeredBy.length > 0 ? { triggeredBy } : {}),
     papers: unique(asStringArray(d.papers)),
@@ -358,11 +388,19 @@ async function writeNode(
   const metrics = sanitizeMetrics(content.metrics)
   const media = sanitizeMedia(content.media)
   const triggeredBy = content.triggeredBy?.length ? unique(content.triggeredBy) : undefined
+  const proposal = sanitizeProposal(content.proposal)
+  const judgment = content.judgment?.trim() || undefined
+  const judgmentAt = judgment ? content.judgmentAt || content.updatedAt : undefined
+  const frozen = content.frozen ? true : undefined
   const known: Record<string, unknown> = {
     id: fileId,
     title: content.title,
     type: content.type,
     status: content.status,
+    frozen,
+    judgment,
+    judgmentAt,
+    proposal,
     parents: content.parents,
     triggeredBy,
     papers: content.papers,
@@ -380,8 +418,8 @@ async function writeNode(
     const disk = await readCached(filePath)
     if (!disk || disk.rev !== previous.rev) throw new ChangedOnDisk(filePath, disk?.rev ?? null)
     const fields: Record<string, unknown> = { ...extraChanges }
-    for (const key of Object.keys(content) as (keyof NodeContent)[]) {
-      if (key === 'body' || key === 'createdAt' || key === 'updatedAt') continue
+    for (const key of new Set([...Object.keys(previous), ...Object.keys(content)]) as Set<keyof NodeContent>) {
+      if (key === 'body' || key === 'createdAt' || key === 'updatedAt' || !(key in known)) continue
       if (!isDeepStrictEqual(previous[key], content[key])) fields[key] = known[key]
     }
     if (Array.isArray(baseData.parents) && !isDeepStrictEqual(asStringArray(baseData.parents), previous.parents)) {
@@ -398,6 +436,9 @@ async function writeNode(
   const rev = await writeTracked(filePath, raw, previous?.rev ?? null)
   return {
     ...content,
+    ...(frozen ? { frozen: true } : { frozen: undefined }),
+    ...(judgment ? { judgment, judgmentAt } : { judgment: undefined, judgmentAt: undefined }),
+    ...(proposal ? { proposal } : { proposal: undefined }),
     ...(triggeredBy ? { triggeredBy } : { triggeredBy: undefined }),
     metrics,
     media,
@@ -458,6 +499,17 @@ function applyPatch(node: ResearchNode, patch: NodePatch, all: ResearchNode[]): 
   if (typeof s.title === 'string') out.title = s.title.trim() || node.title
   if (s.type && NODE_TYPES.includes(s.type)) out.type = s.type
   if (s.status && NODE_STATUS_LIST.includes(s.status)) out.status = s.status
+  if (typeof s.frozen === 'boolean') out.frozen = s.frozen ? true : undefined
+  if (s.judgment !== undefined) {
+    const j = s.judgment == null ? '' : String(s.judgment).trim()
+    out.judgment = j || undefined
+    out.judgmentAt = j ? (s.judgmentAt || nowIso()) : undefined
+  } else if (s.judgmentAt !== undefined) {
+    out.judgmentAt = s.judgmentAt || undefined
+  }
+  if (s.proposal !== undefined) {
+    out.proposal = s.proposal ? sanitizeProposal(s.proposal) : undefined
+  }
   if (typeof s.body === 'string') out.body = s.body
   for (const key of ['gitBranch', 'gitCommit', 'failureReason'] as const) {
     if (s[key] !== undefined) {
@@ -1076,6 +1128,10 @@ async function saveNodeImpl(
     title: node.title,
     type: node.type,
     status: node.status,
+    frozen: Boolean(node.frozen),
+    judgment: node.judgment ?? null,
+    judgmentAt: node.judgment ? (node.judgmentAt ?? null) : null,
+    proposal: node.proposal ?? null,
     body: node.body,
     gitBranch: node.gitBranch ?? null,
     gitCommit: node.gitCommit ?? null,
@@ -1250,6 +1306,34 @@ async function revertChangeImpl(ctx: VaultCtx, projectId: string, record: Change
 
 type Ctx = VaultCtx
 
+async function setNodesFrozenImpl(
+  ctx: VaultCtx,
+  projectId: string,
+  nodeIds: string[],
+  frozen: boolean
+): Promise<MutationResult> {
+  assertProjectId(projectId)
+  const project = await mustLoadProject(ctx, projectId)
+  const targetIds = unique(nodeIds.filter((id) => isSafeSegment(id)))
+  const changes: NodeChange[] = []
+  const now = nowIso()
+  for (const id of targetIds) {
+    const node = project.nodes.find((n) => n.id === id)
+    if (!node || Boolean(node.frozen) === frozen) continue
+    const next = contentOf(node)
+    next.frozen = frozen ? true : undefined
+    next.updatedAt = now
+    const base = (await currentFrontmatter(node.filePath)) ?? {}
+    const after = await writeNode(ctx, projectId, node.id, next, base, node)
+    changes.push({ id: node.id, before: node, after })
+  }
+  const label = frozen ? (changes.length > 1 ? `冻结 ${changes.length} 个节点` : '冻结节点') : (changes.length > 1 ? `解冻 ${changes.length} 个节点` : '解冻节点')
+  return {
+    record: { projectId, label, nodes: changes },
+    project: await mustLoadProject(ctx, projectId)
+  }
+}
+
 export const createProject = (ctx: Ctx, input: Parameters<typeof createProjectImpl>[1]): Promise<ProjectRecord> =>
   withVaultLock(ctx, () => createProjectImpl(ctx, input))
 export const updateProject = (ctx: Ctx, id: string, patch: Parameters<typeof updateProjectImpl>[2]): Promise<ProjectRecord> =>
@@ -1261,6 +1345,8 @@ export const createNode = (ctx: Ctx, input: CreateNodeInput): Promise<CreateNode
   withVaultLock(ctx, () => createNodeImpl(ctx, input))
 export const patchNode = (ctx: Ctx, projectId: string, nodeId: string, patch: NodePatch, label?: string): Promise<MutationResult> =>
   withVaultLock(ctx, () => patchNodeImpl(ctx, projectId, nodeId, patch, label))
+export const setNodesFrozen = (ctx: Ctx, projectId: string, nodeIds: string[], frozen: boolean): Promise<MutationResult> =>
+  withVaultLock(ctx, () => setNodesFrozenImpl(ctx, projectId, nodeIds, frozen))
 export const saveNode = (ctx: Ctx, projectId: string, node: ResearchNode, baseRev: string): Promise<SaveNodeResult> =>
   withVaultLock(ctx, () => saveNodeImpl(ctx, projectId, node, baseRev))
 export const updateCanvas = (ctx: Ctx, projectId: string, patch: CanvasPatch, label?: string): Promise<MutationResult> =>

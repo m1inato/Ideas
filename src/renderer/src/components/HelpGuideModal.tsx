@@ -65,6 +65,7 @@ const SHORTCUT_GROUPS: { title: string; rows: [string, string][] }[] = [
       ['Tab', '向右留新版本 Idea（在 Work 上向右新建平行工作）'],
       ['⇧Tab', '在 Work 上触发下一轮 Idea 修订（虚线触发）'],
       ['D', '侧挂独立讨论卡片（虚线关联当前节点）'],
+      ['框选 + 右键', '批量冻结 / 解冻所选节点（保留原有状态，支持 ⌘Z 撤销）'],
       ['F', '聚焦阅读当前节点（再按 F 或 Esc 返回原视野）'],
       ['Space / 双击', '打开 Markdown 与 KaTeX 编辑器'],
       ['⇧⌘C / ⇧⌘V', '复制分支上下文给网页 AI / 粘贴剪贴板为讨论卡'],
@@ -143,7 +144,7 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                   <div className="help-info-box">
                     <div className="help-info-head">本地 Agent（Codex / Antigravity / Claude Code）</div>
                     <p>
-                      在画布选中目标卡，点顶栏 <strong>交给 Agent</strong> 图标粘贴到会话，紧跟一句要求即可。说明自带当前节点、Vault 内的 <code>SKILL.md</code> 与 CLI 路径。
+                      选中目标卡点顶栏 <strong>交给 Agent</strong> 粘贴到会话即可。Agent 会先用 <code>ideas brief</code> 读取当前判断、工作结论与历史取舍，再按需深读单卡正文；路线建议会写入「待我复核」等你拍板。
                     </p>
                   </div>
                   <div className="help-info-box">

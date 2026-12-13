@@ -113,6 +113,8 @@ export const ideasApi = {
   createNode: (input: CreateNodeInput) => invoke<CreateNodeResult>('nodes:create', input),
   patchNode: (projectId: string, nodeId: string, patch: NodePatch, label?: string) =>
     invoke<MutationResult>('nodes:patch', projectId, nodeId, patch, label),
+  setNodesFrozen: (projectId: string, nodeIds: string[], frozen: boolean) =>
+    invoke<MutationResult>('nodes:setFrozen', projectId, nodeIds, frozen),
   preserveDraft: (node: ResearchNode, expect: string) => invoke<string>('nodes:draft', node, expect),
   saveNode: (projectId: string, node: ResearchNode, baseRev: string) =>
     invoke<SaveNodeResult>('nodes:save', projectId, node, baseRev),

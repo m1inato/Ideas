@@ -41,6 +41,7 @@ import {
   Redo2,
   Scan,
   Search,
+  Snowflake,
   Trash2,
   Undo2,
   X
@@ -57,7 +58,7 @@ import type {
   ResearchNode
 } from '../../../shared/types'
 import { cardMediaHeight, cardMediaItems, type CardMediaItem } from '../lib/cardMedia'
-import { isDiscussion, isWork } from '../../../shared/research'
+import { isDiscussion, isWork, proposalActionLabel } from '../../../shared/research'
 import { firstParagraph, cardPreview } from '../lib/cardText'
 import { hasFiles } from '../lib/files'
 import {
@@ -356,6 +357,8 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ id, dat
         work ? 'is-work' : '',
         discussion ? 'is-discussion' : '',
         discussion ? '' : `status-${normStatus}`,
+        node.frozen ? 'is-frozen' : '',
+        node.proposal ? 'has-proposal' : '',
         selected ? 'is-selected' : '',
         hasFocus && !isInLineage ? 'is-dimmed' : '',
         !discussion && normStatus === 'abandoned' ? 'is-abandoned' : ''
@@ -410,7 +413,27 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ id, dat
         ) : (
           <div className="calm-card-title" title={node.title}>{node.title}</div>
         )}
+        {!isInlineEditing && node.frozen && (
+          <span className="card-frozen-badge" title="已冻结：保留历史结论，当前不主动推进">
+            <Snowflake size={11} />
+          </span>
+        )}
       </div>
+
+      {!isInlineEditing && node.proposal && (
+        <button
+          type="button"
+          className={`card-proposal-pill nodrag action-${node.proposal.action}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            onEdit(node.id)
+          }}
+          title={`Agent ${proposalActionLabel(node.proposal.action).badge}：${node.proposal.summary}（点击打开复核）`}
+        >
+          <span>{proposalActionLabel(node.proposal.action).badge}</span>
+          <span className="truncate">{node.proposal.summary}</span>
+        </button>
+      )}
 
       {!isInlineEditing && (preview || node.metrics.length > 0 || (deadEnd && node.failureReason)) && (
         <div className="calm-card-text">
@@ -722,6 +745,7 @@ interface CanvasViewProps {
   onEditNode: (nodeId: string) => void
   onClearInlineEdit: () => void
   onPatchNode: (nodeId: string, patch: NodePatch, label: string) => void
+  onSetNodesFrozen: (nodeIds: string[], frozen: boolean) => void
   onUpdateCanvas: (patch: CanvasPatch, label: string, undoable?: boolean) => void
   onSetViewport: (viewport: CanvasViewport) => void
   onCreateNodeAt: (pos: CanvasNodePosition, parentId?: string, action?: 'idea' | 'work' | 'trigger') => void
@@ -762,6 +786,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   onEditNode,
   onClearInlineEdit,
   onPatchNode,
+  onSetNodesFrozen,
   onUpdateCanvas,
   onSetViewport,
   onCreateNodeAt,
@@ -1146,7 +1171,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           continue
         }
         const down = project.kind === 'research' && (isWork(rn) || isWork(parent))
-        const stopped = [rn, parent].some((n) => n.status === 'abandoned' || n.status === 'paused')
+        const stopped = [rn, parent].some((n) => n.status === 'abandoned' || n.status === 'paused' || n.frozen)
         edges.push({
           id: edgeId,
           source: pid,
@@ -1499,6 +1524,16 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
   }, [inlineEditNodeId, hiddenNodeIds.has(inlineEditNodeId || '')])
 
   const selectedResearchNode = project.nodes.find((n) => n.id === selectedNodeId) || null
+  const selectedResearchIds = useMemo(() => {
+    const ids = rfNodes.filter((n) => n.selected && n.type === 'research').map((n) => n.id)
+    if (ids.length > 0) return ids
+    return selectedResearchNode ? [selectedResearchNode.id] : []
+  }, [rfNodes, selectedResearchNode])
+  const selectedAllFrozen = useMemo(() => {
+    if (selectedResearchIds.length === 0) return false
+    const byId = new Map(project.nodes.map((n) => [n.id, n]))
+    return selectedResearchIds.every((id) => Boolean(byId.get(id)?.frozen))
+  }, [selectedResearchIds, project.nodes])
 
   const focusCanvasNodeById = useCallback(
     (targetId: string) => {
@@ -1982,6 +2017,27 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                   </div>
                 </>
               )}
+              {project.kind === 'research' && (() => {
+                const batch = selectedResearchIds.includes(contextNode.id) && selectedResearchIds.length > 1
+                const targetIds = batch ? selectedResearchIds : [contextNode.id]
+                const allFrozen = batch ? selectedAllFrozen : Boolean(contextNode.frozen)
+                return (
+                  <button
+                    className="ctx-item"
+                    onClick={() => {
+                      setContextMenu(null)
+                      onSetNodesFrozen(targetIds, !allFrozen)
+                    }}
+                  >
+                    <Snowflake size={12} />
+                    <span>
+                      {allFrozen
+                        ? batch ? `解冻所选 ${targetIds.length} 个节点` : '解冻此节点'
+                        : batch ? `冻结所选 ${targetIds.length} 个节点` : '冻结此节点'}
+                    </span>
+                  </button>
+                )
+              })()}
               <div className="ctx-sep" />
               <button
                 className="ctx-item danger-text"
@@ -2015,6 +2071,22 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
                   }}
                 >
                   <MessageSquare size={12} /> <span>在此新建讨论</span> <kbd>D</kbd>
+                </button>
+              )}
+              {project.kind === 'research' && selectedResearchIds.length > 0 && (
+                <button
+                  className="ctx-item"
+                  onClick={() => {
+                    setContextMenu(null)
+                    onSetNodesFrozen(selectedResearchIds, !selectedAllFrozen)
+                  }}
+                >
+                  <Snowflake size={12} />
+                  <span>
+                    {selectedAllFrozen
+                      ? `解冻所选 ${selectedResearchIds.length} 个节点`
+                      : `冻结所选 ${selectedResearchIds.length} 个节点`}
+                  </span>
                 </button>
               )}
               <button
@@ -2177,6 +2249,22 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
             title={selectedResearchNode ? '挂载讨论卡片到当前节点 (D)' : '新建独立讨论卡片 (D)'}
           >
             <MessageSquare size={14} />
+          </button>
+        )}
+        {project.kind === 'research' && (
+          <button
+            className={`dock-icon-btn ${selectedAllFrozen ? 'is-active' : ''}`}
+            disabled={selectedResearchIds.length === 0}
+            onClick={() => selectedResearchIds.length > 0 && onSetNodesFrozen(selectedResearchIds, !selectedAllFrozen)}
+            title={
+              selectedResearchIds.length === 0
+                ? '选中或框选节点后可冻结 / 解冻'
+                : selectedAllFrozen
+                  ? `解冻选中的 ${selectedResearchIds.length} 个节点`
+                  : `冻结选中的 ${selectedResearchIds.length} 个节点（不改变原有状态）`
+            }
+          >
+            <Snowflake size={14} />
           </button>
         )}
         <button

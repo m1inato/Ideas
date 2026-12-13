@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Check, ClipboardCopy, Copy, FolderOpen, GitFork, Link2, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronRight, ClipboardCopy, Copy, FolderOpen, GitFork, Link2, Snowflake, Trash2, X } from 'lucide-react'
 import { NODE_STATUSES, nodeStatusOption, normalizeNodeStatus } from '../../../shared/status'
-import { imagePaths, isDiscussion, isWork, pendingFor, sourceOf } from '../../../shared/research'
+import { imagePaths, isDiscussion, isIdea, isWork, pendingFor, proposalActionLabel, sourceOf, worksForIdea } from '../../../shared/research'
 import type { ProjectRecord, NodeType, ResearchNode, SaveNodeResult } from '../../../shared/types'
 import { errMsg, fileBytes, hasFiles, imageExt, isImageFile } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
+import { MetricChips } from './MetricChips'
 import { NodeMetaPanel } from './NodeMetaPanel'
 import { StatusMenu } from './StatusMenu'
 
@@ -16,6 +17,7 @@ interface CardEditorModalProps {
   onNavigate: (nodeId: string) => void
   onHandoff: () => Promise<void>
   onSave: (draft: ResearchNode, baseRev: string) => Promise<SaveNodeResult | null>
+  onResolveProposal: (node: ResearchNode, decision: 'apply' | 'dismiss') => Promise<void>
   onDelete: (nodeId: string) => Promise<void>
   onFork: (node: ResearchNode) => Promise<void>
   onCopyBranchContext: (nodeId: string) => Promise<void>
@@ -43,6 +45,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   onNavigate,
   onHandoff,
   onSave,
+  onResolveProposal,
   onDelete,
   onFork,
   onCopyBranchContext,
@@ -84,6 +87,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
     }
   })
   const [showLinked, setShowLinked] = useState(false)
+  const [progressOpen, setProgressOpen] = useState(false)
   const linkedMenuRef = useRef<HTMLDivElement>(null)
 
   const updateReadSize = (next: number): void => {
@@ -265,6 +269,9 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   }
 
   const isMindmap = project.kind === 'mindmap'
+  const isResearchIdea = !isMindmap && isIdea(draft)
+  const ideaWorks = isResearchIdea ? worksForIdea(project, draft.id) : []
+  const showProgressStrip = isResearchIdea && (Boolean(draft.judgment?.trim()) || ideaWorks.length > 0 || viewMode !== 'preview')
   const nodeTypeOptions =
     isMindmap || draft.type === 'milestone' ? ALL_NODE_TYPES : RESEARCH_NODE_TYPES
   const summary = typeof draft.extra?.summary === 'string' ? draft.extra.summary : ''
@@ -301,6 +308,14 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  className={`btn btn-ghost btn-xs editor-freeze-btn ${draft.frozen ? 'is-frozen-active' : ''}`}
+                  onClick={() => patch({ frozen: !draft.frozen })}
+                  title={draft.frozen ? '取消冻结（恢复主动推进）' : '冻结此节点（保留原状态，暂不推进）'}
+                >
+                  <Snowflake size={12} /> {draft.frozen ? '已冻结' : '冻结'}
+                </button>
               </>
             )}
             <div className="segmented-control">
@@ -365,6 +380,54 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
           </div>
         )}
 
+        {!isMindmap && draft.proposal && (
+          <div className={`editor-proposal-banner action-${draft.proposal.action}`}>
+            <div className="editor-proposal-text">
+              <span className={`review-action-badge action-${draft.proposal.action}`}>
+                Agent · {proposalActionLabel(draft.proposal.action).badge}
+              </span>
+              <span>{draft.proposal.summary}</span>
+              {(draft.proposal.basis ?? []).map((bid) => {
+                const bn = project.nodes.find((x) => x.id === bid)
+                return (
+                  <button
+                    key={bid}
+                    type="button"
+                    className="review-basis-chip"
+                    onClick={async () => {
+                      if (await commitSave()) onNavigate(bid)
+                    }}
+                  >
+                    → {bn ? bn.title : bid}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="editor-proposal-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onClick={async () => {
+                  if (!(await commitSave())) return
+                  await onResolveProposal(draftRef.current, 'apply')
+                }}
+              >
+                <Check size={12} /> {proposalActionLabel(draft.proposal.action).applyLabel}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={async () => {
+                  if (!(await commitSave())) return
+                  await onResolveProposal(draftRef.current, 'dismiss')
+                }}
+              >
+                <X size={12} /> 继续研究
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="zen-editor-body">
           <input
             className="zen-title-input"
@@ -378,6 +441,81 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
           {!isMindmap &&
             (viewMode !== 'preview' || (dirty && summary !== node.extra?.summary && typeof draft.extra?.summary === 'string') || (summary.trim() && ![result, draft.title, draft.body].some((s) => s.trim() === summary.trim()))) &&
             editField('summary', summary, '卡片摘要')}
+
+          {showProgressStrip && (
+            <div className={`idea-progress-strip ${progressOpen ? 'is-open' : ''}`}>
+              <button
+                type="button"
+                className="idea-progress-toggle"
+                onClick={() => setProgressOpen((v) => !v)}
+              >
+                {progressOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span className="idea-progress-label">研究进展</span>
+                <span className="idea-progress-preview truncate">
+                  {draft.judgment?.trim()
+                    ? draft.judgment.trim()
+                    : ideaWorks.length > 0
+                      ? `关联 ${ideaWorks.length} 项工作（点击展开进展与当前判断）`
+                      : '暂无当前判断（可由 Agent 维护或点击补充）'}
+                </span>
+                <span className="idea-progress-meta">
+                  {draft.judgmentAt ? `${draft.judgmentAt.slice(5, 10).replace('-', '/')} · ` : ''}
+                  {ideaWorks.length} 项工作
+                </span>
+              </button>
+
+              {progressOpen && (
+                <div className="idea-progress-body">
+                  <div className="idea-judgment-box">
+                    <div className="idea-judgment-head">
+                      <span>当前判断（由 Agent 维护，也可直接微调）</span>
+                      {draft.judgmentAt && <span>更新于 {draft.judgmentAt.slice(0, 10)}</span>}
+                    </div>
+                    <textarea
+                      className="zen-summary-input idea-judgment-input"
+                      rows={2}
+                      value={draft.judgment ?? ''}
+                      onChange={(e) => patch({ judgment: e.target.value, judgmentAt: new Date().toISOString() })}
+                    />
+                  </div>
+
+                  {ideaWorks.length > 0 && (
+                    <div className="idea-work-timeline">
+                      {ideaWorks.map((w) => {
+                        const wStatus = nodeStatusOption(w.status)
+                        const wRes = typeof w.extra?.result === 'string' && w.extra.result.trim() ? w.extra.result.trim() : ''
+                        const wSum = typeof w.extra?.summary === 'string' && w.extra.summary.trim() ? w.extra.summary.trim() : ''
+                        const wDate = w.updatedAt ? w.updatedAt.slice(5, 10).replace('-', '/') : ''
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            className={`idea-timeline-row ${w.frozen ? 'is-frozen' : ''}`}
+                            onClick={async () => {
+                              if (await commitSave()) onNavigate(w.id)
+                            }}
+                            title={`跳转到工作：${w.title}`}
+                          >
+                            <span className="idea-timeline-date">{wDate}</span>
+                            <span className={`signal-dot light-${wStatus.light} active`} />
+                            <span className="idea-timeline-title">
+                              {w.frozen && <Snowflake size={11} className="frozen-icon" />}
+                              {w.title}
+                            </span>
+                            {(wRes || wSum) && (
+                              <span className="idea-timeline-note truncate">{wRes || wSum}</span>
+                            )}
+                            {w.metrics.length > 0 && <MetricChips metrics={w.metrics} max={2} className="idea-timeline-metrics" />}
+                            <span className="idea-timeline-jump">→</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {!isMindmap && Boolean(source || draft.extra?.derivedFrom || draft.triggeredBy?.length || pending.length) && (
             <div className="node-provenance">

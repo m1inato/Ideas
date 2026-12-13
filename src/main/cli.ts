@@ -2,13 +2,25 @@ import { parseArgs } from 'node:util'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { readFile, stat } from 'node:fs/promises'
-import { compileBranchContext } from './context'
+import { compileBranchContext, compileBriefContext } from './context'
 import { handoff, record } from './handoff'
 import { importIdea, readMarkdown } from './imports'
 import { isSafeSegment } from './fsutil'
 import { listPapers, upsertPaper } from './papers'
-import { isDiscussion, isIdea, isWork, nodeById, receipts, role, sourceOf, workState } from '../shared/research'
-import type { MetricEntry, NodePatch, NodeStatus, ProjectRecord, ProjectStatus, ResearchNode } from '../shared/types'
+import {
+  isDiscussion,
+  isIdea,
+  isWork,
+  nodeById,
+  pendingFor,
+  PROPOSAL_ACTIONS,
+  proposalActionLabel,
+  receipts,
+  role,
+  sourceOf,
+  workState
+} from '../shared/research'
+import type { MetricEntry, NodePatch, NodeStatus, ProjectRecord, ProjectStatus, ProposalAction, ResearchNode } from '../shared/types'
 import {
   createNode,
   createProject,
@@ -22,7 +34,8 @@ import {
   type VaultCtx
 } from './vault'
 
-const usage = `ideas list [--project P | --papers]
+const usage = `ideas list [--project P | --papers | --reviews]
+ideas brief P/N
 ideas context P/N
 ideas create project --title 标题 [--idea 核心思路] [--status 状态] [--empty]
 ideas create paper (--arxiv 编号或链接 | --id ID --title 标题) [--title 标题] [--title-zh 中文] [--venue 会议] [--year 年份] [--problem 问题] [--mechanism 做法] [--limitations 局限] [--reusable 可复用] [--link P/N]
@@ -31,14 +44,14 @@ ideas create idea --from P/N --title 新方案 [--summary 核心主张] [--trigg
 ideas create work --under P/N --title 目标 [--summary 摘要] [--result 已有结论] [--status 状态] [--failure 原因与依据] [--metric "键=值|变化"] [--file plan.md]
 ideas create discussion --under P/N --title 争议点 [--summary 摘要] [--file discussion.md]
 ideas link P/N (--paper ID | --trigger W) [--remove]
-ideas update P/N --expect REV [--file body.md] [--title 标题] [--summary 核心主张] [--result 结论] [--status 状态] [--failure 原因与依据] [--metric "键=值|变化"] [--clear-metrics] [--review KEY ...]
+ideas update P/N --expect REV [--file body.md] [--title 标题] [--summary 核心主张] [--result 结论] [--judgment 当前判断] [--clear-judgment] [--status 状态] [--failure 原因与依据] [--freeze | --unfreeze] [--metric "键=值|变化"] [--clear-metrics] [--review KEY ...]
+ideas propose P/N (--action freeze|unfreeze|adopt|abandon|branch|revisit|review --reason 依据与建议 [--basis W ...] | --clear)
 ideas collapse P/N [--expand]
 ideas handoff P/W --out task.md
 ideas record P/W --file result.md
 通用选项  --json  --vault PATH  --shiori PATH  --help
-Idea 与 Work 可写 active 进行中、merged 已采纳、abandoned 已放弃。采纳或放弃须用户决定，新作放弃决定时必填 --failure 原因与依据。
-讨论挂在研究课题的 Idea 或 Work 下，只更新标题、正文或摘要。课题状态为 idea / exploring / experimenting / writing / paused / done。
-默认读取 Ideas 的 Vault。update 支持只改摘要/状态/指标而不重写正文；改正文时仅传 body 并带 --expect REV。`
+接手研究时优先运行 brief 查看当前判断、工作结论、历史取舍与按需深读清单，再对具体节点调用 context 读取完整正文。
+Idea 与 Work 可写 active 进行中、merged 已采纳、abandoned 已放弃。采纳、放弃与冻结由研究者决定；Agent 提出路线建议时使用 propose 写入待复核队列，不直接篡改状态或冻结标记。`
 
 const NODE_STATUSES: NodeStatus[] = ['active', 'merged', 'abandoned']
 const PROJECT_STATUSES: ProjectStatus[] = ['idea', 'exploring', 'experimenting', 'writing', 'paused', 'done']
@@ -98,7 +111,7 @@ function parseRef(raw: string): [string, string] {
 }
 
 function info(n: ResearchNode) {
-  const { projectId, id, rev, title, parents, triggeredBy, papers, status, filePath, metrics } = n
+  const { projectId, id, rev, title, parents, triggeredBy, papers, status, frozen, judgment, judgmentAt, proposal, filePath, metrics } = n
   return {
     project: projectId,
     id,
@@ -106,6 +119,9 @@ function info(n: ResearchNode) {
     title,
     role: role(n),
     ...(isDiscussion(n) ? {} : { status, failureReason: n.failureReason }),
+    ...(frozen ? { frozen: true } : {}),
+    ...(judgment ? { judgment, judgmentAt } : {}),
+    ...(proposal ? { proposal } : {}),
     parents,
     ...(triggeredBy?.length ? { triggeredBy } : {}),
     papers,
@@ -152,6 +168,7 @@ async function main() {
       shiori: str,
       project: str,
       papers: bool,
+      reviews: bool,
       from: str,
       under: str,
       file: str,
@@ -160,7 +177,15 @@ async function main() {
       idea: str,
       summary: str,
       result: str,
+      judgment: str,
+      'clear-judgment': bool,
       status: str,
+      freeze: bool,
+      unfreeze: bool,
+      action: str,
+      reason: str,
+      basis: multiStr,
+      clear: bool,
       metric: multiStr,
       'clear-metrics': bool,
       failure: str,
@@ -191,7 +216,8 @@ async function main() {
 
   const [command, target] = positionals
   const allowed = new Map<string, string[]>([
-    ['list', ['project', 'papers']],
+    ['list', ['project', 'papers', 'reviews']],
+    ['brief', []],
     ['context', []],
     [
       'create',
@@ -202,7 +228,14 @@ async function main() {
       ]
     ],
     ['link', ['paper', 'trigger', 'remove']],
-    ['update', ['file', 'expect', 'review', 'summary', 'result', 'title', 'status', 'metric', 'clear-metrics', 'failure']],
+    [
+      'update',
+      [
+        'file', 'expect', 'review', 'summary', 'result', 'judgment', 'clear-judgment',
+        'title', 'status', 'freeze', 'unfreeze', 'metric', 'clear-metrics', 'failure'
+      ]
+    ],
+    ['propose', ['action', 'reason', 'basis', 'clear']],
     ['collapse', ['expand']],
     ['handoff', ['out']],
     ['record', ['file']]
@@ -211,7 +244,7 @@ async function main() {
   if (target === 'discussion') allowed.set('create', ['under', 'title', 'summary', 'file'])
   if (target === 'work' || target === 'idea') allowed.get('create')!.push('failure')
   if (!allowed.has(command) || positionals.length !== (command === 'list' ? 1 : 2)) throw new Failure(usage)
-  const repeatable = new Set(['review', 'metric', 'trigger'])
+  const repeatable = new Set(['review', 'metric', 'trigger', 'basis'])
   const seen = new Set<string>()
   for (const token of tokens) {
     if (token.kind !== 'option') continue
@@ -234,11 +267,48 @@ async function main() {
   }
 
   if (command === 'list' && v.project === undefined) {
+    if (v.papers && v.reviews) throw new Failure('请分别使用 list --papers 或 list --reviews')
     if (v.papers) {
       const items = (await papers()).map(({ id, title, titleZh, venue, year, arxiv, vaultFilePath, rev }) => ({
         id, title, titleZh, venue, year, arxiv, path: vaultFilePath, rev
       }))
       return output({ papers: items }, items.map((p) => p.id + '\t' + (p.titleZh || p.title)).join('\n') || '没有论文')
+    }
+    if (v.reviews) {
+      const allProjects = await listProjects(ctx)
+      const proposals = allProjects.flatMap((p) =>
+        p.nodes
+          .filter((n) => Boolean(n.proposal))
+          .map((n) => ({
+            project: p.id,
+            projectTitle: p.title,
+            id: n.id,
+            title: n.title,
+            role: role(n),
+            status: n.status,
+            frozen: Boolean(n.frozen),
+            proposal: n.proposal!
+          }))
+      )
+      const unreviewedReceipts = allProjects.flatMap((p) =>
+        p.nodes
+          .filter(isIdea)
+          .flatMap((idea) =>
+            pendingFor(p, idea).map((r) => ({
+              project: p.id,
+              projectTitle: p.title,
+              idea: idea.id,
+              ideaTitle: idea.title,
+              work: r.work,
+              key: r.key
+            }))
+          )
+      )
+      const text = [
+        ...proposals.map((item) => `${item.project}/${item.id}\t[${proposalActionLabel(item.proposal.action).badge}]\t${item.title}\t${item.proposal.summary}`),
+        ...unreviewedReceipts.map((r) => `${r.project}/${r.idea}\t[待Agent分析回传]\t${r.work}\t${r.key}`)
+      ].join('\n') || '当前无待复核事项'
+      return output({ proposals, unreviewedReceipts }, text)
     }
     const projects = (await listProjects(ctx)).map(({ id, title, status, dirPath, nodes }) => ({
       id, title, status, path: dirPath, count: nodes.length
@@ -246,6 +316,7 @@ async function main() {
     return output({ vault: ctx.vaultPath, projects }, projects.map((p) => p.id + '\t' + p.title).join('\n') || '请先新建课题')
   }
   if (v.papers) throw new Failure('请单独使用 list --papers')
+  if (v.reviews) throw new Failure('请单独使用 list --reviews')
   if (v.file) input = resolve(v.file)
 
   // create project / create paper do not require an existing project/node positional ref
@@ -366,9 +437,54 @@ async function main() {
     const n = nodeById(p, id)
     const ref = p.id + '/' + id
 
+    if (command === 'brief') {
+      const compiled = compileBriefContext(p, id, await papers())
+      return output(
+        { ...info(n), brief: compiled.markdown, pending: compiled.pending, drillDown: compiled.drillDown, tokens: compiled.tokens },
+        compiled.markdown
+      )
+    }
+
     if (command === 'context') {
       const compiled = compileBranchContext(p, id, await papers())
       return output({ ...info(n), body: n.body, context: compiled.related, pending: compiled.pending, tokens: compiled.tokens }, compiled.markdown)
+    }
+
+    if (command === 'propose') {
+      if (v.clear) {
+        if (v.action || v.reason || v.basis?.length) throw new Failure('--clear 不能与 --action / --reason / --basis 同时使用')
+        const change = await patchNode(ctx, p.id, id, { set: { proposal: null } }, '清除待复核建议')
+        const saved = info(nodeById(change.project, id))
+        return output({ ...saved, cleared: true }, ref + ' 已清除待复核建议')
+      }
+      const rawAction = requireValue(v.action, '--action').trim() as ProposalAction
+      if (!PROPOSAL_ACTIONS.includes(rawAction)) {
+        throw new Failure(`--action 必须是 ${PROPOSAL_ACTIONS.join(' / ')} 之一`)
+      }
+      const reason = requireValue(v.reason, '--reason').trim()
+      const basisIds = (v.basis ?? []).map((raw) => {
+        if (!raw.includes('/')) {
+          if (!isSafeSegment(raw)) throw new Failure('请指定有效的依据节点 ID：' + raw)
+          nodeById(p, raw)
+          return raw
+        }
+        const [ownerProj, nodeId] = parseRef(raw)
+        if (ownerProj !== p.id) throw new Failure('依据节点必须属于当前课题 ' + p.id)
+        nodeById(p, nodeId)
+        return nodeId
+      })
+      const proposal = {
+        action: rawAction,
+        summary: reason,
+        ...(basisIds.length > 0 ? { basis: basisIds } : {}),
+        createdAt: new Date().toISOString()
+      }
+      const change = await patchNode(ctx, p.id, id, { set: { proposal } }, '提交待复核建议')
+      const saved = info(nodeById(change.project, id))
+      return output(
+        { ...saved },
+        `${ref} 已提交待复核建议 [${proposalActionLabel(rawAction).badge}]：${reason}`
+      )
     }
 
     if (command === 'link') {
@@ -409,8 +525,10 @@ async function main() {
 
     // update: supports body (--file) and/or lightweight metadata/summary/result/status/metrics/review updates
     const expect = requireValue(v.expect, '--expect')
-    if (isDiscussion(n) && ['status', 'failure', 'review', 'metric', 'clear-metrics', 'result'].some((key) => seen.has(key))) {
-      throw new Failure('讨论只支持更新标题、正文或摘要')
+    if (v.freeze && v.unfreeze) throw new Failure('--freeze 与 --unfreeze 不能同时使用')
+    if (v.judgment !== undefined && v['clear-judgment']) throw new Failure('--judgment 与 --clear-judgment 不能同时使用')
+    if (isDiscussion(n) && ['status', 'failure', 'review', 'metric', 'clear-metrics', 'result', 'judgment', 'clear-judgment'].some((key) => seen.has(key))) {
+      throw new Failure('讨论只支持更新标题、正文、摘要或冻结标记')
     }
     const setFields: NonNullable<NodePatch['set']> = {}
     if (input) {
@@ -436,6 +554,10 @@ async function main() {
     if (v['clear-metrics']) setFields.metrics = []
     else if (nextMetrics) setFields.metrics = nextMetrics
     if (v.failure !== undefined) setFields.failureReason = v.failure.trim() || null
+    if (v['clear-judgment']) setFields.judgment = null
+    else if (v.judgment !== undefined) setFields.judgment = requireValue(v.judgment, '--judgment').trim()
+    if (v.freeze) setFields.frozen = true
+    else if (v.unfreeze) setFields.frozen = false
 
     const patch: NodePatch = {
       ...(Object.keys(setFields).length ? { set: setFields } : {}),
@@ -444,7 +566,7 @@ async function main() {
       ...(v.review?.length ? { review: v.review } : {})
     }
     if (!patch.set && patch.summary === undefined && patch.result === undefined && !patch.review?.length) {
-      throw new Failure('请至少提供 --file、--summary、--result、--title、--status、--metric、--failure 或 --review 之一')
+      throw new Failure('请至少提供 --file、--summary、--result、--judgment、--title、--status、--freeze/--unfreeze、--metric、--failure 或 --review 之一')
     }
 
     const result = await updateNodeSafe(ctx, p.id, id, patch, expect, input ? '修订正文' : '更新摘要与状态')
@@ -460,7 +582,7 @@ async function main() {
     output({ ...saved, reviewed: v.review }, '已保存 ' + saved.path + ' · ' + saved.rev)
   }
 
-  if (['list', 'context'].includes(command)) await execute()
+  if (['list', 'brief', 'context'].includes(command)) await execute()
   else await withVaultLock(ctx, execute)
 }
 

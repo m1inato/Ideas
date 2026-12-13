@@ -79,6 +79,7 @@ import {
   revertChange,
   saveNode,
   saveProjectAsset,
+  setNodesFrozen,
   setProjectRepo,
   setViewport,
   updateCanvas,
@@ -530,6 +531,9 @@ function registerIpc(): void {
   handle('nodes:create', (input: CreateNodeInput) => createNode(vaultCtx(), input))
   handle('nodes:patch', (projectId: string, nodeId: string, patch: NodePatch, label?: string) =>
     patchNode(vaultCtx(), String(projectId), String(nodeId), patch ?? {}, label ? String(label) : undefined)
+  )
+  handle('nodes:setFrozen', (projectId: string, nodeIds: string[], frozen: boolean) =>
+    setNodesFrozen(vaultCtx(), String(projectId), Array.isArray(nodeIds) ? nodeIds.map(String) : [], Boolean(frozen))
   )
   handle('nodes:draft', (node: ResearchNode, expect: string) => {
     const { title, body, status, type, metrics, media, failureReason, gitBranch, gitCommit } = node

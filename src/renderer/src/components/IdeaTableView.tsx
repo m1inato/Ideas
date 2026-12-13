@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { ArrowRight, BookOpen, Download, ExternalLink, FolderGit2, GitFork, Network, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowRight, BookOpen, CheckCircle2, Download, ExternalLink, FolderGit2, GitFork, Network, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { PROJECT_STATUSES } from '../../../shared/status'
 import type {
   MetricEntry,
@@ -9,11 +9,13 @@ import type {
   ProjectRecord,
   ProjectStatus,
   PromptRecord,
+  ResearchNode,
   SavePromptInput
 } from '../../../shared/types'
 import { errMsg } from '../lib/files'
 import { MetricChips } from './MetricChips'
 import { PromptBoard } from './PromptBoard'
+import { ReviewQueueView } from './ReviewQueueView'
 import { StatusMenu } from './StatusMenu'
 
 interface IdeaTableViewProps {
@@ -22,6 +24,9 @@ interface IdeaTableViewProps {
   prompts: PromptRecord[]
   activeProjectId: string | null
   onOpenProjectCanvas: (projectId: string) => void
+  onOpenNode: (projectId: string, nodeId: string, openEditor?: boolean) => void
+  onResolveProposal: (projectId: string, node: ResearchNode, decision: 'apply' | 'dismiss') => Promise<void>
+  onHandoffNode: (projectId: string, nodeId: string) => Promise<void>
   onCreateProject: (input: { title: string; kind?: ProjectKind; coreIdea?: string; status?: ProjectStatus; papers?: string[] }) => Promise<ProjectRecord | null>
   onUpdateProject: (projectId: string, patch: { title?: string; coreIdea?: string; status?: ProjectStatus }) => Promise<void>
   onDeleteProject: (project: ProjectRecord) => Promise<void>
@@ -63,6 +68,9 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   prompts,
   activeProjectId,
   onOpenProjectCanvas,
+  onOpenNode,
+  onResolveProposal,
+  onHandoffNode,
   onCreateProject,
   onUpdateProject,
   onDeleteProject,
@@ -74,8 +82,13 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
   onDeletePrompt,
   onToast
 }) => {
-  const [tab, setTab] = useState<'research' | 'mindmap' | 'papers' | 'prompts'>('research')
+  const [tab, setTab] = useState<'research' | 'mindmap' | 'papers' | 'prompts' | 'reviews'>('research')
   const [promptCreateSignal, setPromptCreateSignal] = useState(0)
+
+  const reviewCount = useMemo(
+    () => projects.reduce((sum, p) => sum + p.nodes.filter((n) => Boolean(n.proposal)).length, 0),
+    [projects]
+  )
   const [paperSort, setPaperSort] = useState<'recent' | 'year' | 'title'>('recent')
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
@@ -204,6 +217,11 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
               <Sparkles size={14} />
               <span>Prompt 看板</span>
             </button>
+            <button className={`overview-tab ${tab === 'reviews' ? 'active' : ''}`} onClick={() => switchTab('reviews')}>
+              <CheckCircle2 size={14} />
+              <span>待我复核</span>
+              {reviewCount > 0 && <span className="overview-tab-count">{reviewCount}</span>}
+            </button>
           </div>
 
           <div className="minimal-actions">
@@ -231,7 +249,15 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
               <Search size={14} />
               <input
                 type="text"
-                placeholder={tab === 'papers' ? '标题、作者、标签' : tab === 'prompts' ? '标题、标签、正文' : '课题'}
+                placeholder={
+                  tab === 'papers'
+                    ? '标题、作者、标签'
+                    : tab === 'prompts'
+                      ? '标题、标签、正文'
+                      : tab === 'reviews'
+                        ? '筛选待复核课题、建议'
+                        : '课题'
+                }
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -249,7 +275,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
               <button className="btn btn-primary btn-sm" onClick={() => setPromptCreateSignal((n) => n + 1)}>
                 <Plus size={14} /> 新建提示词
               </button>
-            ) : (
+            ) : tab === 'reviews' ? null : (
               <button className="btn btn-primary btn-sm" onClick={() => setAdding((v) => !v)}>
                 <Plus size={14} /> {tab === 'mindmap' ? '新建导图' : '新建课题'}
               </button>
@@ -307,7 +333,15 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
         )}
 
         <div key={tab} className="overview-tab-panel">
-          {tab === 'prompts' ? (
+          {tab === 'reviews' ? (
+            <ReviewQueueView
+              projects={projects}
+              query={query}
+              onOpenNode={onOpenNode}
+              onResolveProposal={onResolveProposal}
+              onHandoffNode={onHandoffNode}
+            />
+          ) : tab === 'prompts' ? (
             <PromptBoard
               prompts={prompts}
               query={query}
@@ -341,6 +375,7 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                       const isEditingIdea = editProj?.id === proj.id && editProj.field === 'coreIdea'
                       const metrics = headlineMetrics(proj)
                       const paperCount = linkedPaperCount(proj)
+                      const pendingProposals = proj.nodes.filter((n) => Boolean(n.proposal)).length
                       return (
                         <tr
                           key={proj.id}
@@ -365,7 +400,20 @@ export const IdeaTableView: React.FC<IdeaTableViewProps> = ({
                             ) : (
                               <div className="min-w-0">
                                 <div className="m-row-title" title="单击进入画布">
-                                  {proj.title}
+                                  <span>{proj.title}</span>
+                                  {pendingProposals > 0 && (
+                                    <button
+                                      type="button"
+                                      className="m-review-pill"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        switchTab('reviews')
+                                      }}
+                                      title="有 Agent 提交的待复核建议，点击查看"
+                                    >
+                                      {pendingProposals} 待复核
+                                    </button>
+                                  )}
                                 </div>
                                 {(proj.gitRepoPath || paperCount > 0) && (
                                   <div className="m-row-sub">

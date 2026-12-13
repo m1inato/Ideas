@@ -675,6 +675,85 @@ export const App: React.FC = () => {
     [activeProject, mutate]
   )
 
+  const handleSetNodesFrozen = useCallback(
+    async (nodeIds: string[], frozen: boolean) => {
+      if (!activeProject || nodeIds.length === 0) return
+      const res = await mutate(() => window.ideas.setNodesFrozen(activeProject.id, nodeIds, frozen))
+      if (res && res.record.nodes.length > 0) {
+        showToast(frozen ? `已冻结 ${res.record.nodes.length} 个节点（⌘Z 可撤销）` : `已解冻 ${res.record.nodes.length} 个节点`)
+      }
+    },
+    [activeProject, mutate, showToast]
+  )
+
+  const handleOpenNodeFromTable = useCallback((projectId: string, nodeId: string, openEditor = false) => {
+    setActiveProjectId(projectId)
+    setView('canvas')
+    setSelectedNodeId(nodeId)
+    setFocusNode({ nodeId, nonce: Date.now() })
+    if (openEditor) setEditingTarget({ projectId, id: nodeId })
+  }, [])
+
+  const handleResolveProposal = useCallback(
+    async (projectId: string, node: ResearchNode, decision: 'apply' | 'dismiss') => {
+      const prop = node.proposal
+      if (!prop) return
+      if (decision === 'dismiss') {
+        const res = await mutate(() =>
+          window.ideas.patchNode(projectId, node.id, { expect: node.rev, set: { proposal: null } }, '保留原状（忽略建议）')
+        )
+        if (res) showToast('已保留原状并移出待复核')
+        return
+      }
+      if (prop.action === 'freeze' || prop.action === 'unfreeze') {
+        const freeze = prop.action === 'freeze'
+        const res = await mutate(() =>
+          window.ideas.patchNode(
+            projectId,
+            node.id,
+            { expect: node.rev, set: { frozen: freeze, proposal: null } },
+            freeze ? '确认冻结' : '确认解冻'
+          )
+        )
+        if (res) showToast(freeze ? '已确认冻结（保留原状态，⌘Z 可撤销）' : '已确认解冻')
+        return
+      }
+      if (prop.action === 'adopt') {
+        const res = await mutate(() =>
+          window.ideas.patchNode(projectId, node.id, { expect: node.rev, set: { status: 'merged', proposal: null } }, '确认采纳')
+        )
+        if (res) showToast('已确认采纳')
+        return
+      }
+      if (prop.action === 'abandon') {
+        const reason = prop.summary.trim() || node.failureReason || '经复核决定放弃'
+        const res = await mutate(() =>
+          window.ideas.patchNode(
+            projectId,
+            node.id,
+            { expect: node.rev, set: { status: 'abandoned', failureReason: reason, proposal: null } },
+            '确认放弃'
+          )
+        )
+        if (res) showToast('已确认放弃并记录原因')
+        return
+      }
+      // branch / revisit / review: clear proposal and jump to node on canvas
+      const res = await mutate(() =>
+        window.ideas.patchNode(projectId, node.id, { expect: node.rev, set: { proposal: null } }, '处理待复核建议')
+      )
+      if (res) {
+        if (prop.action === 'branch' || prop.action === 'revisit') {
+          handleOpenNodeFromTable(projectId, node.id, false)
+          showToast(prop.action === 'branch' ? '已定位到节点，按 Tab 可另起新版本' : '已定位到节点')
+        } else {
+          showToast('已标记为已阅')
+        }
+      }
+    },
+    [mutate, showToast, handleOpenNodeFromTable]
+  )
+
   const handleSaveNode = useCallback(
     async (draft: ResearchNode, baseRev: string) => {
       try {
@@ -1122,7 +1201,13 @@ export const App: React.FC = () => {
       : view === 'canvas' && activeProject
         ? '当前课题 ' + activeProject.id + '。'
         : ''
-    return '请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先读最新上下文，按我的指示维护，在本会话反馈。'
+    return '请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先用 brief 读当前判断与进展，再按需深读相关节点，按我的指示维护，在本会话反馈。'
+  }
+
+  const handleHandoffNodeById = async (projectId: string, nodeId: string): Promise<void> => {
+    const proj = projects.find((p) => p.id === projectId)
+    const node = proj?.nodes.find((n) => n.id === nodeId) ?? null
+    await copyHandoff(node)
   }
 
   const copyHandoff = async (target = view === 'canvas' ? selectedNode : null) => {
@@ -1280,6 +1365,9 @@ export const App: React.FC = () => {
             prompts={prompts}
             activeProjectId={activeProject?.id || null}
             onOpenProjectCanvas={openProjectCanvas}
+            onOpenNode={handleOpenNodeFromTable}
+            onResolveProposal={handleResolveProposal}
+            onHandoffNode={handleHandoffNodeById}
             onCreateProject={handleCreateProject}
             onUpdateProject={handleUpdateProject}
             onDeleteProject={handleDeleteProject}
@@ -1320,6 +1408,7 @@ export const App: React.FC = () => {
               onEditNode={handleEditNode}
               onClearInlineEdit={handleClearInlineEdit}
               onPatchNode={handlePatchNode}
+              onSetNodesFrozen={handleSetNodesFrozen}
               onUpdateCanvas={handleUpdateCanvas}
               onSetViewport={handleSetViewport}
               onCreateNodeAt={handleCreateNodeAt}
@@ -1386,6 +1475,7 @@ export const App: React.FC = () => {
           }}
           onHandoff={() => copyHandoff(editingNode)}
           onSave={handleSaveNode}
+          onResolveProposal={(n, decision) => handleResolveProposal(activeProject.id, n, decision)}
           onDelete={handleDeleteNode}
           onFork={handleForkNode}
           onCopyBranchContext={handleCopyBranchContext}

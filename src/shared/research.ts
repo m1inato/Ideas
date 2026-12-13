@@ -1,10 +1,33 @@
-import type { ProjectRecord, ResearchNode } from './types'
+import type { ProjectRecord, ProposalAction, ResearchNode } from './types'
+
+export const PROPOSAL_ACTIONS: ProposalAction[] = ['freeze', 'unfreeze', 'adopt', 'abandon', 'branch', 'revisit', 'review']
+
+export const PROPOSAL_LABELS: Record<ProposalAction, { badge: string; applyLabel: string }> = {
+  freeze: { badge: '建议冻结', applyLabel: '确认冻结' },
+  unfreeze: { badge: '建议解冻', applyLabel: '确认解冻' },
+  adopt: { badge: '建议采纳', applyLabel: '确认采纳' },
+  abandon: { badge: '建议放弃', applyLabel: '确认放弃' },
+  branch: { badge: '建议另起分支', applyLabel: '定位并分支' },
+  revisit: { badge: '建议重新审视', applyLabel: '定位查看' },
+  review: { badge: '需你判断', applyLabel: '标记已阅' }
+}
+
+export function proposalActionLabel(action: ProposalAction): { badge: string; applyLabel: string } {
+  return PROPOSAL_LABELS[action] ?? { badge: '需你判断', applyLabel: '已知悉' }
+}
 
 export const isWork = (n: ResearchNode): boolean => n.type === 'experiment'
 export const isDiscussion = (n: ResearchNode): boolean => n.type === 'discussion'
 export const isIdea = (n: ResearchNode): boolean => !isWork(n) && !isDiscussion(n)
 export const role = (n: ResearchNode): string =>
   isWork(n) ? 'Work' : isDiscussion(n) ? '讨论' : n.type === 'milestone' ? '里程碑' : 'Idea'
+
+/** All Works directly or transitively owned by a specific Idea (sorted newest updated first). */
+export function worksForIdea(p: ProjectRecord, ideaId: string): ResearchNode[] {
+  return p.nodes
+    .filter((n) => isWork(n) && owners(p, n).some((o) => o.id === ideaId))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
+}
 
 export function nodeById(p: ProjectRecord, id: string): ResearchNode {
   const n = p.nodes.find((n) => n.id === id)

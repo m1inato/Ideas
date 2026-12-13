@@ -16,6 +16,15 @@ export type NodeType = 'hypothesis' | 'discussion' | 'experiment' | 'milestone'
 
 export type NodeStatus = 'active' | 'promising' | 'paused' | 'abandoned' | 'merged'
 
+export type ProposalAction = 'freeze' | 'unfreeze' | 'adopt' | 'abandon' | 'branch' | 'revisit' | 'review'
+
+export interface NodeProposal {
+  action: ProposalAction
+  summary: string
+  basis?: string[]
+  createdAt: string
+}
+
 export interface AppSettings {
   vaultPath: string
   shioriPath: string
@@ -79,6 +88,13 @@ export interface ResearchNode {
   title: string
   type: NodeType
   status: NodeStatus
+  /** Visual & agent-level pause orthogonal to status: keeps history/status intact while signalling not to expand right now */
+  frozen?: boolean
+  /** Concise 1–3 sentence current judgment maintained by Agent on an Idea */
+  judgment?: string
+  judgmentAt?: string
+  /** Pending Agent suggestion awaiting researcher decision */
+  proposal?: NodeProposal
   parents: string[]
   /** Work nodes whose results/findings triggered this Idea revision (rendered as dashed arrows, kept separate from solid `parents`) */
   triggeredBy?: string[]
@@ -253,6 +269,10 @@ export interface NodeFieldsPatch {
   title?: string
   type?: NodeType
   status?: NodeStatus
+  frozen?: boolean
+  judgment?: string | null
+  judgmentAt?: string | null
+  proposal?: NodeProposal | null
   body?: string
   gitBranch?: string | null
   gitCommit?: string | null

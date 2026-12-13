@@ -1,4 +1,17 @@
-import { isDiscussion, isIdea, isWork, nodeById, owners, pendingFor, receipts, role, sourceOf, workState } from '../shared/research'
+import {
+  isDiscussion,
+  isIdea,
+  isWork,
+  nodeById,
+  owners,
+  pendingFor,
+  proposalActionLabel,
+  receipts,
+  role,
+  sourceOf,
+  worksForIdea,
+  workState
+} from '../shared/research'
 import { dirname, isAbsolute, join } from 'node:path'
 import { isDeadEnd, nodeStatusOption } from '../shared/status'
 import { estimateTokens } from '../shared/tokens'
@@ -84,10 +97,12 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
 
   const describe = (node: ResearchNode, idx: number): void => {
     const status = node.status === 'paused' ? '暂停' : node.status === 'promising' ? '有希望' : nodeStatusOption(node.status).label
-    const label = isDiscussion(node) ? role(node) : role(node) + ' / ' + status
+    const frozenSuffix = node.frozen ? ' · 已冻结' : ''
+    const label = isDiscussion(node) ? role(node) + frozenSuffix : role(node) + ' / ' + status + frozenSuffix
     lines.push(`### ${idx + 1}. [${label}] ${node.title}`)
     const meta: string[] = [`ID: \`${node.id}\``]
     meta.push('REV ' + node.rev)
+    if (node.frozen) meta.push('已冻结（保留历史结论，默认不继续派生）')
     if (isIdea(node) && !activeIds.has(node.id)) meta.push('历史方案，仅作背景')
     if (node.extra?.derivedFrom) meta.push('派生方案，继承的观测属于原版，须单独验证')
     if (node.triggeredBy?.length) meta.push('催生自工作 ' + node.triggeredBy.join('、'))
@@ -109,6 +124,15 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
     if (Array.isArray(node.extra?.unresolved) && node.extra.unresolved.length)
       lines.push('- 待定位，未核验：' + node.extra.unresolved.join('、'))
     if (node.extra?.summary) lines.push('- 主张：' + node.extra.summary)
+    if (node.judgment) {
+      const stamp = node.judgmentAt ? `（${node.judgmentAt.slice(0, 10)}）` : ''
+      lines.push(`- 当前判断${stamp}：${node.judgment}`)
+    }
+    if (node.proposal) {
+      const pLabel = proposalActionLabel(node.proposal.action).badge
+      const basis = node.proposal.basis?.length ? `（依据：${node.proposal.basis.join('、')}）` : ''
+      lines.push(`- 待研究者复核 [${pLabel}]：${node.proposal.summary}${basis}`)
+    }
     for (const media of node.media) lines.push('- 附件：' + media.label + ' ' +
       (/^https?:/.test(media.path) ? media.path : join(project.dirPath, media.path)))
     if (isWork(node) && typeof node.extra?.result === 'string') lines.push('- 原记录结果：' + node.extra.result)
@@ -156,10 +180,10 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
   const sideBranches = project.nodes
     .filter((n) => reachable.has(n.id) && !isDiscussion(n) && !related.includes(n))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  const paused = sideBranches.filter((n) => n.status === 'paused')
+  const paused = sideBranches.filter((n) => n.status === 'paused' || (n.frozen && !isDeadEnd(n.status)))
   const deadEnds = sideBranches.filter((n) => isDeadEnd(n.status))
   if (paused.length) {
-    lines.push('## 暂停的分支')
+    lines.push('## 已冻结 / 暂停的分支（默认不继续派生）')
     paused.forEach(describe)
   }
   let section = 2
@@ -226,4 +250,249 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
   const template = lines.join('\n').trim() + '\n'
   const markdown = template.replace(BODY, () => render(target))
   return { markdown, related: template.replace(BODY, inSnapshot.length ? '（见下发原稿）' : '（正文见 body）'), pending: pending.map((r) => r.key), tokens: estimateTokens(markdown) }
+}
+
+export interface BriefDrillDownItem {
+  id: string
+  role: string
+  title: string
+  frozen?: boolean
+  tokens: number
+}
+
+export interface BriefContext {
+  markdown: string
+  pending: string[]
+  drillDown: BriefDrillDownItem[]
+  tokens: number
+}
+
+function statusBadge(n: ResearchNode): string {
+  const s = n.status === 'paused' ? '暂停' : n.status === 'promising' ? '有希望' : nodeStatusOption(n.status).label
+  const parts = isDiscussion(n) ? [role(n)] : [role(n), s]
+  if (n.frozen) parts.push('已冻结')
+  return parts.join(' / ')
+}
+
+function oneLine(s: string | undefined, max = 180): string {
+  if (!s) return ''
+  const clean = s.replace(/\s+/g, ' ').trim()
+  return clean.length > max ? `${clean.slice(0, max).trimEnd()}…` : clean
+}
+
+/**
+ * Layered, low-token research briefing for an Agent taking over a node.
+ * Highlights current judgment, Work conclusions, historical trade-offs (abandoned/frozen),
+ * unresolved Discussions, and a drill-down index so full bodies are fetched only on demand.
+ */
+export function compileBriefContext(project: ProjectRecord, targetNodeId: string, papers: PaperRecord[]): BriefContext {
+  const nodeMap = new Map(project.nodes.map((n) => [n.id, n]))
+  const paperMap = new Map(papers.map((p) => [p.id, p]))
+  const target = nodeMap.get(targetNodeId)
+  if (!target) return { markdown: '', pending: [], drillDown: [], tokens: 0 }
+
+  // Walk lineage (root -> target)
+  const visited = new Set<string>()
+  const lineage: ResearchNode[] = []
+  const walk = (id: string): void => {
+    if (visited.has(id)) return
+    const n = nodeMap.get(id)
+    if (!n) return
+    visited.add(id)
+    for (const pid of n.parents) walk(pid)
+    lineage.push(n)
+  }
+  walk(targetNodeId)
+
+  const currentIdeas = owners(project, target)
+  const activeIdeaIds = new Set(currentIdeas.map((n) => n.id))
+  const pending = currentIdeas.flatMap((idea) => pendingFor(project, idea).map((r) => ({ ...r, idea: idea.id })))
+  const triggerIds = new Set(lineage.flatMap((n) => n.triggeredBy ?? []))
+
+  // Works attached to the active Idea(s) or triggering them
+  const ownedWorksMap = new Map<string, ResearchNode>()
+  for (const idea of currentIdeas) {
+    for (const w of worksForIdea(project, idea.id)) ownedWorksMap.set(w.id, w)
+  }
+  for (const tid of triggerIds) {
+    const w = nodeMap.get(tid)
+    if (w && isWork(w)) ownedWorksMap.set(w.id, w)
+  }
+  const allRelatedWorks = Array.from(ownedWorksMap.values())
+
+  // Reachable side branches from lineage for historical trade-offs
+  const children = new Map<string, string[]>()
+  for (const n of project.nodes) for (const p of n.parents) children.set(p, [...(children.get(p) ?? []), n.id])
+  const reachable = new Set<string>()
+  const stack = lineage.map((n) => n.id)
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    for (const c of children.get(cur) ?? []) {
+      if (reachable.has(c) || visited.has(c)) continue
+      reachable.add(c)
+      stack.push(c)
+    }
+  }
+
+  const lines: string[] = []
+  lines.push(`# 研究简报：${project.title}`)
+  if (project.coreIdea || project.description) lines.push(`> ${oneLine(project.coreIdea || project.description, 220)}`)
+  if (project.gitRepoPath) lines.push(`- 绑定代码仓：\`${project.gitRepoPath}\``)
+  lines.push(`- 当前聚焦：\`${target.id}\` [${statusBadge(target)}] ${target.title}（REV \`${target.rev}\`）`)
+  if (target.frozen) lines.push('- **该节点已冻结**：保留历史结论，默认不围绕它继续派生工作，除非研究者要求解冻。')
+  const targetSummary = typeof target.extra?.summary === 'string' ? target.extra.summary.trim() : ''
+  if (targetSummary) lines.push(`- 核心主张：${oneLine(targetSummary, 240)}`)
+  else if (target.body.trim()) lines.push(`- 正文摘录：${oneLine(target.body, 220)}`)
+  if (isWork(target) && typeof target.extra?.result === 'string' && target.extra.result.trim()) {
+    lines.push(`- 已有结果：${oneLine(target.extra.result, 240)}`)
+  }
+  const targetMetrics = metricsLine(target)
+  if (targetMetrics) lines.push(`- 核心指标：${targetMetrics}`)
+  if (target.failureReason) lines.push(`- 原因记录：${oneLine(target.failureReason, 220)}`)
+  lines.push('')
+
+  // Current Judgment & Pending Proposal (check target first, then owning Ideas)
+  const judgmentHolders = [target, ...currentIdeas.filter((i) => i.id !== target.id)].filter((n) => n.judgment || n.proposal)
+  if (judgmentHolders.length > 0) {
+    lines.push('## 当前判断与待复核建议')
+    for (const h of judgmentHolders) {
+      const prefix = h.id === target.id ? '' : `[\`${h.id}\` ${h.title}] `
+      if (h.judgment) {
+        const stamp = h.judgmentAt ? `（${h.judgmentAt.slice(0, 10)}）` : ''
+        lines.push(`- ${prefix}当前判断${stamp}：${h.judgment}`)
+      }
+      if (h.proposal) {
+        const pLabel = proposalActionLabel(h.proposal.action).badge
+        const basis = h.proposal.basis?.length ? ` · 依据 ${h.proposal.basis.join('、')}` : ''
+        lines.push(`- ${prefix}**待研究者拍板 [${pLabel}]**：${h.proposal.summary}${basis}`)
+      }
+    }
+    lines.push('')
+  }
+
+  // Upstream Idea evolution path (concise 1-line per ancestor)
+  const ancestors = lineage.filter((n) => n.id !== target.id)
+  if (ancestors.length > 0) {
+    lines.push('## 上游演进路径')
+    for (const anc of ancestors) {
+      const sum = typeof anc.extra?.summary === 'string' ? anc.extra.summary.trim() : ''
+      const note = sum ? ` — ${oneLine(sum, 140)}` : anc.judgment ? ` — ${oneLine(anc.judgment, 140)}` : ''
+      lines.push(`- [\`${anc.id}\` · ${statusBadge(anc)}] ${anc.title}${note}`)
+    }
+    lines.push('')
+  }
+
+  // Active / Adopted Works (known findings & ongoing verification)
+  const activeWorks = allRelatedWorks.filter((w) => !w.frozen && !isDeadEnd(w.status) && w.status !== 'paused')
+  if (activeWorks.length > 0) {
+    lines.push('## 已有认识与工作进展')
+    for (const w of activeWorks) {
+      const resText = typeof w.extra?.result === 'string' && w.extra.result.trim() ? w.extra.result.trim() : ''
+      const sumText = typeof w.extra?.summary === 'string' && w.extra.summary.trim() ? w.extra.summary.trim() : ''
+      const m = metricsLine(w)
+      const st = workState(w)
+      const bits = [resText ? oneLine(resText, 180) : sumText ? oneLine(sumText, 150) : '', m ? `指标 ${m}` : '', st].filter(Boolean)
+      lines.push(`- [\`${w.id}\` · ${statusBadge(w)}] ${w.title}${bits.length ? ` — ${bits.join(' | ')}` : ''}`)
+    }
+    lines.push('')
+  }
+
+  // Historical trade-offs: abandoned + frozen + paused branches/works
+  const tradeOffCandidates = new Map<string, ResearchNode>()
+  for (const w of allRelatedWorks) {
+    if (w.frozen || isDeadEnd(w.status) || w.status === 'paused') tradeOffCandidates.set(w.id, w)
+  }
+  for (const n of project.nodes) {
+    if (reachable.has(n.id) && !isDiscussion(n) && (n.frozen || isDeadEnd(n.status) || n.status === 'paused')) {
+      tradeOffCandidates.set(n.id, n)
+    }
+  }
+  const tradeOffs = Array.from(tradeOffCandidates.values())
+  if (tradeOffs.length > 0) {
+    lines.push('## 历史取舍（已放弃 / 已冻结，默认不重复推进）')
+    for (const n of tradeOffs) {
+      const m = metricsLine(n)
+      const reason = n.failureReason
+        ? oneLine(n.failureReason, 180)
+        : typeof n.extra?.result === 'string' && n.extra.result.trim()
+          ? oneLine(n.extra.result, 160)
+          : n.frozen
+            ? '研究者手动冻结，暂不推进'
+            : ''
+      const bits = [reason, m ? `指标 ${m}` : ''].filter(Boolean)
+      lines.push(`- [\`${n.id}\` · ${statusBadge(n)}] ${n.title}${bits.length ? ` — ${bits.join(' | ')}` : ''}`)
+    }
+    lines.push('')
+  }
+
+  // Unresolved Discussions
+  const scopeIds = new Set([...lineage.map((n) => n.id), ...allRelatedWorks.map((n) => n.id)])
+  const discussions = project.nodes.filter(
+    (n) => isDiscussion(n) && n.id !== target.id && n.parents.some((pid) => scopeIds.has(pid))
+  )
+  if (discussions.length > 0) {
+    lines.push('## 未决分歧与讨论')
+    for (const d of discussions) {
+      const sum = typeof d.extra?.summary === 'string' && d.extra.summary.trim() ? d.extra.summary.trim() : d.body
+      lines.push(`- [\`${d.id}\` · ${statusBadge(d)}] ${d.title}${sum.trim() ? ` — ${oneLine(sum, 160)}` : ''}`)
+    }
+    lines.push('')
+  }
+
+  // Referenced Papers (concise mechanism & limitations)
+  const paperIds = new Set<string>()
+  for (const n of [...lineage, ...allRelatedWorks]) for (const pid of n.papers) paperIds.add(pid)
+  const linkedPapers = Array.from(paperIds).map((pid) => ({ pid, rec: paperMap.get(pid) }))
+  if (linkedPapers.length > 0) {
+    lines.push('## 关联论文（精简）')
+    for (const { pid, rec } of linkedPapers) {
+      if (!rec) {
+        lines.push(`- \`${pid}\`（论文待定位）`)
+        continue
+      }
+      const title = rec.titleZh ? `${rec.titleZh} (${rec.title})` : rec.title
+      const bits = [
+        [rec.venue, rec.year].filter(Boolean).join(' '),
+        rec.idea.keyMechanism ? `机制：${oneLine(rec.idea.keyMechanism, 120)}` : '',
+        rec.idea.limitations ? `局限：${oneLine(rec.idea.limitations, 120)}` : ''
+      ].filter(Boolean)
+      lines.push(`- [\`${rec.id}\`] ${title}${bits.length ? ` — ${bits.join('；')}` : ''}`)
+    }
+    lines.push('')
+  }
+
+  // Pending server receipts waiting for Agent analysis
+  if (pending.length > 0) {
+    lines.push('## 待 Agent 分析的服务器回传')
+    for (const r of pending) lines.push(`- Idea \`${r.idea}\` ← Work \`${r.work}\`（复核键 \`${r.key}\`）`)
+    lines.push('')
+  }
+
+  // Drill-down index (exact commands to fetch full bodies on demand)
+  const drillNodes = new Map<string, ResearchNode>()
+  drillNodes.set(target.id, target)
+  for (const n of [...ancestors, ...allRelatedWorks, ...discussions, ...tradeOffs]) drillNodes.set(n.id, n)
+  const drillDown: BriefDrillDownItem[] = Array.from(drillNodes.values()).map((n) => ({
+    id: n.id,
+    role: role(n),
+    title: n.title,
+    ...(n.frozen ? { frozen: true } : {}),
+    tokens: estimateTokens(n.body)
+  }))
+  lines.push('## 按需深读（需要全文、公式推导或完整日志时再读取单卡）')
+  for (const item of drillDown) {
+    lines.push(`- \`ideas context ${project.id}/${item.id} --json\` · [${item.role}${item.frozen ? '/已冻结' : ''}] ${item.title}（正文约 ${item.tokens} tokens）`)
+  }
+  const otherIdeas = project.nodes.filter((n) => !drillNodes.has(n.id) && !activeIdeaIds.has(n.id))
+  if (otherIdeas.length > 0) {
+    lines.push(`- 课题内其他节点：${otherIdeas.map((n) => `\`${n.id}\``).join('、')}`)
+  }
+
+  const markdown = lines.join('\n').trim() + '\n'
+  return {
+    markdown,
+    pending: pending.map((r) => r.key),
+    drillDown,
+    tokens: estimateTokens(markdown)
+  }
 }

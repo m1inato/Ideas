@@ -14,6 +14,7 @@ import {
   revertChange,
   revertCanvasChange,
   saveNode,
+  setNodesFrozen,
   setProjectRepo,
   setViewport,
   updateCanvas
@@ -275,5 +276,22 @@ describe('work -> idea dashed trigger links', () => {
     expect(saved2.ok).toBe(true)
     if (!saved2.ok) throw new Error('expected ok')
     expect(saved2.project.nodes.find((n) => n.id === idea.nodeId)!.extra?.summary).toBeUndefined()
+  })
+
+  it('batch-freezes nodes orthogonally to status and restores them with a single undo step', async () => {
+    const proj = await createProject(ctx, { title: '批量冻结测试', kind: 'research', empty: true })
+    const idea = await createNode(ctx, { projectId: proj.id, title: '核心方案', type: 'hypothesis', status: 'merged' })
+    const work = await createNode(ctx, { projectId: proj.id, title: '验证实验', type: 'experiment', parents: [idea.nodeId], status: 'active' })
+
+    const frozen = await setNodesFrozen(ctx, proj.id, [idea.nodeId, work.nodeId], true)
+    expect(frozen.record.nodes).toHaveLength(2)
+    expect(frozen.project.nodes.find((n) => n.id === idea.nodeId)).toMatchObject({ frozen: true, status: 'merged' })
+    expect(frozen.project.nodes.find((n) => n.id === work.nodeId)).toMatchObject({ frozen: true, status: 'active' })
+
+    const undone = await revertChange(ctx, proj.id, frozen.record)
+    expect(undone.conflicts).toEqual([])
+    expect(undone.project.nodes.find((n) => n.id === idea.nodeId)?.frozen).toBeUndefined()
+    expect(undone.project.nodes.find((n) => n.id === work.nodeId)?.frozen).toBeUndefined()
+    expect(undone.project.nodes.find((n) => n.id === idea.nodeId)?.status).toBe('merged')
   })
 })
