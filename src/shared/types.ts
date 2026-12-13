@@ -394,6 +394,20 @@ export interface ExternalChange {
   projects: string[] | 'all'
 }
 
+export type AgentDocKey = 'skill' | 'research'
+
+export interface AgentDocsState {
+  cliPath: string
+  skillPath: string
+  researchPath: string
+  cliDocPath: string
+  skill: string
+  research: string
+  cliDoc: string
+  skillCustomized: boolean
+  researchCustomized: boolean
+}
+
 export interface ConfirmOptions {
   message: string
   detail?: string

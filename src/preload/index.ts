@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
+  AgentDocKey,
+  AgentDocsState,
   AppSettings,
   BranchContext,
   CanvasPatch,
@@ -44,6 +46,9 @@ export const ideasApi = {
   initialTheme,
 
   agentPaths: () => invoke<{ cli: string; skill: string }>('agent:paths'),
+  getAgentDocs: () => invoke<AgentDocsState>('agent:getDocs'),
+  saveAgentDoc: (target: AgentDocKey, content: string) => invoke<AgentDocsState>('agent:saveDoc', target, content),
+  resetAgentDoc: (target: AgentDocKey) => invoke<AgentDocsState>('agent:resetDoc', target),
 
   // Settings
   getSettings: () => invoke<AppSettings>('settings:get'),

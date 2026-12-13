@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ClipboardCopy, FolderOpen, Moon, PanelRight, Search, Settings, Sun, X } from 'lucide-react'
+import { ArrowLeft, ClipboardCopy, FileCode2, FolderOpen, HelpCircle, Moon, PanelRight, Search, Settings, Sun, Terminal, X } from 'lucide-react'
 import { MINDMAP_BRANCH_W, MINDMAP_NODE_H, nearby, nearbyMindmap } from '../../shared/layout'
 import { isDiscussion, isWork, owners } from '../../shared/research'
 import { formatTokens } from '../../shared/tokens'
@@ -26,10 +26,12 @@ import type {
   SavePromptInput,
   ThemeMode
 } from '../../shared/types'
+import { AgentConfigModal } from './components/AgentConfigModal'
 import { CanvasView } from './components/CanvasView'
 import { CardEditorModal } from './components/CardEditorModal'
 import { GitSidebar } from './components/GitSidebar'
 import { GlobalSearch } from './components/GlobalSearch'
+import { HelpGuideModal } from './components/HelpGuideModal'
 import { IdeaTableView } from './components/IdeaTableView'
 import { PaperDetailDrawer } from './components/PaperDetailDrawer'
 import { errMsg, extOf, fileBytes, imageExt, isImageFile, isPdfFile, isVideoFile } from './lib/files'
@@ -85,6 +87,8 @@ export const App: React.FC = () => {
   }, [gitSidebarOpen])
   const [gitSidebarWidth, setGitSidebarWidth] = useState(readStoredWidth)
   const [showSettings, setShowSettings] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
+  const [agentConfigTab, setAgentConfigTab] = useState<'skill' | 'research' | 'cli' | null>(null)
   const [showSearch, setShowSearch] = useState(false)
   const [renamingTitle, setRenamingTitle] = useState<string | null>(null)
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
@@ -126,7 +130,7 @@ export const App: React.FC = () => {
   const editingNode = useMemo(() => activeProject?.nodes.find((n) => n.id === editingNodeId) || null, [activeProject, editingNodeId])
   const openPaper = useMemo(() => (openPaperId ? papers.find((p) => p.id === openPaperId) || null : null), [papers, openPaperId])
 
-  const anyModalOpen = Boolean(editingNodeId || showSettings || sidebarOverlayOpen || openPaperId || showSearch)
+  const anyModalOpen = Boolean(editingNodeId || showSettings || showHelp || agentConfigTab || sidebarOverlayOpen || openPaperId || showSearch)
 
   const projectEpoch = useRef(0)
   const replaceProject = useCallback((p: ProjectRecord) => {
@@ -1111,14 +1115,34 @@ export const App: React.FC = () => {
     }
   }, [view])
 
+  const buildHandoffText = async (target = view === 'canvas' ? selectedNode : null): Promise<string> => {
+    const { cli, skill } = await window.ideas.agentPaths()
+    const ref = target
+      ? '当前节点 ' + target.projectId + '/' + target.id + '。'
+      : view === 'canvas' && activeProject
+        ? '当前课题 ' + activeProject.id + '。'
+        : ''
+    return '请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先读最新上下文，按我的指示维护，在本会话反馈。'
+  }
+
   const copyHandoff = async (target = view === 'canvas' ? selectedNode : null) => {
     try {
-      const { cli, skill } = await window.ideas.agentPaths()
-      const ref = target ? '当前节点 ' + target.projectId + '/' + target.id + '。' :
-        view === 'canvas' && activeProject ? '当前课题 ' + activeProject.id + '。' : ''
-      await window.ideas.copyText('请读取本机共享 Skill「' + skill + '」，使用 CLI「' + cli + '」。' + ref + '先读最新上下文，按我的指示维护，在本会话反馈。')
+      const text = await buildHandoffText(target)
+      await window.ideas.copyText(text)
       showToast('已复制接手说明' + (target ? ' · ' + target.title : '') + '，粘贴到原会话即可')
-    } catch (err) { fail(err, '复制失败') }
+    } catch (err) {
+      fail(err, '复制失败')
+    }
+  }
+
+  const handleCopyGuideInstruction = async (instruction: string, withHandoff: boolean): Promise<void> => {
+    try {
+      const text = withHandoff ? `${await buildHandoffText()}\n\n${instruction}` : instruction
+      await window.ideas.copyText(text)
+      showToast(withHandoff ? '已复制接手说明与指令' : '已复制指令')
+    } catch (err) {
+      fail(err, '复制失败')
+    }
   }
 
   const openProjectCanvas = useCallback((projectId: string) => {
@@ -1224,6 +1248,16 @@ export const App: React.FC = () => {
             title={settings?.theme === 'dark' ? '切换到护眼模式' : '切换到深色模式'}
           >
             {settings?.theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
+          <button
+            className={`toolbar-icon-btn ${showHelp ? 'active' : ''}`}
+            onClick={(e) => {
+              e.currentTarget.blur()
+              setShowHelp(true)
+            }}
+            title="使用指南与 AI 协作"
+          >
+            <HelpCircle size={15} />
           </button>
           <button
             className="toolbar-icon-btn"
@@ -1440,8 +1474,30 @@ export const App: React.FC = () => {
                 </div>
               </div>
               <div className="field-group">
-                <label>在当前会话接续研究</label>
-                <button className="btn btn-secondary btn-xs" onClick={() => void copyHandoff()}>复制给 Agent 的接手说明</button>
+                <label>AI 协作规则与 CLI（挂载于当前 Vault 的 .ideas/）</label>
+                <div className="inline-form" style={{ flexWrap: 'wrap' }}>
+                  <button className="btn btn-secondary btn-xs" onClick={() => void copyHandoff()}>
+                    <ClipboardCopy size={12} /> 复制接手说明
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => {
+                      setShowSettings(false)
+                      setAgentConfigTab('skill')
+                    }}
+                  >
+                    <FileCode2 size={12} /> 编辑 SKILL 规则
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-xs"
+                    onClick={() => {
+                      setShowSettings(false)
+                      setAgentConfigTab('cli')
+                    }}
+                  >
+                    <Terminal size={12} /> 查看 CLI 参考
+                  </button>
+                </div>
               </div>
               <div className="field-group">
                 <label>外观模式</label>
@@ -1461,6 +1517,29 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {showHelp && (
+        <HelpGuideModal
+          activeTargetLabel={
+            view === 'canvas' && selectedNode
+              ? `节点「${selectedNode.title}」`
+              : view === 'canvas' && activeProject
+                ? `${activeProject.kind === 'mindmap' ? '导图' : '课题'}「${activeProject.title}」`
+                : undefined
+          }
+          onCopyInstruction={handleCopyGuideInstruction}
+          onOpenAgentConfig={(t) => setAgentConfigTab(t)}
+          onClose={() => setShowHelp(false)}
+        />
+      )}
+
+      {agentConfigTab && (
+        <AgentConfigModal
+          initialTab={agentConfigTab}
+          onClose={() => setAgentConfigTab(null)}
+          onToast={showToast}
+        />
       )}
 
       {toast && (

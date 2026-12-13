@@ -17,6 +17,7 @@ import {
   type WebContents
 } from 'electron'
 import type {
+  AgentDocKey,
   AppSettings,
   CanvasPatch,
   CanvasViewport,
@@ -34,6 +35,7 @@ import type {
   SavePromptInput,
   ThemeMode
 } from '../shared/types'
+import { ensureAgentFiles, readAgentDocs, resetAgentDoc, saveAgentDoc, type AgentFilesOpts } from './agentFiles'
 import { importIdea } from './imports'
 import { compileBranchContext } from './context'
 import { registerFileProtocol, registerFileSchemePrivileges } from './fileProtocol'
@@ -107,6 +109,13 @@ function paperCtx(): PaperCtx {
 
 function promptCtx(): PromptCtx {
   return { vaultPath: loadSettings().vaultPath, trash: (p) => shell.trashItem(p) }
+}
+
+function agentFilesOpts(): AgentFilesOpts {
+  const s = loadSettings()
+  const bundledRoot = app.isPackaged ? process.resourcesPath : app.getAppPath()
+  const bundledCli = join(bundledRoot, app.isPackaged ? 'ideas' : 'bin/ideas')
+  return { vaultPath: s.vaultPath, shioriPath: s.shioriPath, bundledRoot, bundledCli }
 }
 
 function allowedRoots(): string[] {
@@ -352,10 +361,14 @@ function registerIpc(): void {
     else if (action === 'redo') e.sender.redo()
   })
   // Settings — folders can only be changed through a native picker
-  handle('agent:paths', () => {
-    const root = app.isPackaged ? process.resourcesPath : app.getAppPath()
-    return { cli: join(root, app.isPackaged ? 'ideas' : 'bin/ideas'), skill: join(root, 'skills/ideas/SKILL.md') }
-  })
+  handle('agent:paths', () => ensureAgentFiles(agentFilesOpts()))
+  handle('agent:getDocs', () => readAgentDocs(agentFilesOpts()))
+  handle('agent:saveDoc', (target: AgentDocKey, content: string) =>
+    saveAgentDoc(agentFilesOpts(), target === 'research' ? 'research' : 'skill', String(content ?? ''))
+  )
+  handle('agent:resetDoc', (target: AgentDocKey) =>
+    resetAgentDoc(agentFilesOpts(), target === 'research' ? 'research' : 'skill')
+  )
   handle('settings:get', () => loadSettings())
   handle('settings:setTheme', async (theme: ThemeMode) => {
     const next = await saveSettings({ theme })
@@ -371,6 +384,7 @@ function registerIpc(): void {
     if (icon && process.platform === 'darwin') app.dock?.setIcon(icon)
 
     await ensureVault(vaultCtx())
+    await ensureAgentFiles(agentFilesOpts())
     await migrateTrustedRepos(await listBoundRepoPaths(vaultCtx()))
     restartWatchers()
     return next
@@ -379,6 +393,7 @@ function registerIpc(): void {
     const folder = await pickFolder('选择 Shiori 论文库目录', loadSettings().shioriPath)
     if (!folder) return null
     const next = await saveSettings({ shioriPath: folder })
+    await ensureAgentFiles(agentFilesOpts())
     restartWatchers()
     return next
   })
@@ -625,6 +640,7 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowedPermissions.has(permission))
 
     await ensureVault(vaultCtx())
+    await ensureAgentFiles(agentFilesOpts())
     await migrateTrustedRepos(await listBoundRepoPaths(vaultCtx()))
     registerFileProtocol(allowedRoots)
     installAppMenu()
