@@ -4,6 +4,8 @@ import { PAPER_NODE_W, RESEARCH_NODE_W } from '../lib/layout'
 
 export interface AdaptiveEdgeData extends Record<string, unknown> {
   preferAxis?: 'horizontal' | 'vertical'
+  /** Always join facing left/right sides when they do not overlap (paper rail citations). */
+  lateral?: boolean
   curvature?: number
 }
 
@@ -41,7 +43,9 @@ export function CanvasEdge(props: EdgeProps) {
   const prefer = edgeData?.preferAxis
   const curvature = typeof edgeData?.curvature === 'number' ? edgeData.curvature : 0.28
   let across: boolean
-  if (gx > 0 && gy <= 12) {
+  if (edgeData?.lateral && gx > 12) {
+    across = true
+  } else if (gx > 0 && gy <= 12) {
     across = true
   } else if (gy > 0 && gx <= 12) {
     across = false
