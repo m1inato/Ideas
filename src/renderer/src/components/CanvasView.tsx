@@ -1225,14 +1225,20 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
           }
         })
       }
+      // A derived version inherits its parent's papers; one line to the version that first cited it is enough.
+      const inherited = new Set(rn.parents.flatMap((pid) => {
+        const up = project.nodes.find((n) => n.id === pid)
+        return up && !isWork(up) && !isDiscussion(up) && !isWork(rn) ? up.papers : []
+      }))
       for (const paperId of rn.papers) {
-        if (!pinnedSet.has(paperId)) continue
+        if (!pinnedSet.has(paperId) || (project.kind === 'research' && inherited.has(paperId))) continue
         const isLineagePaper = ancestorIds.has(rn.id)
         edges.push({
           id: `cite:${paperId}->${rn.id}`,
           source: `paper:${paperId}`,
           target: rn.id,
           type: 'adaptive',
+          data: { lateral: true },
           style: {
             stroke: isLineagePaper ? 'hsl(var(--primary) / 0.72)' : 'hsl(var(--faint-foreground) / 0.5)',
             strokeWidth: 1.3,

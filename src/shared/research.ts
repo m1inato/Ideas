@@ -1,4 +1,5 @@
 import type { NodeProposal, DecisionEntry, ProjectRecord, ProposalAction, ResearchNode } from './types'
+import { proseMatches } from './mdLiterals'
 
 // Keep the ISO instant on disk, but show the calendar day of the local research session.
 export function localDay(iso: string): string {
@@ -240,6 +241,20 @@ export function workState(n: ResearchNode): string {
   if (!isWork(n) || receipts(n).some((r) => r.work === n.id)) return ''
   if (n.metrics.length || n.failureReason || (typeof n.extra?.result === 'string' && n.extra.result.trim())) return ''
   return n.extra?.ideasWork ? '尚无执行记录，按未运行处理' : '未登记回传，执行情况见原文'
+}
+
+/** Markdown link or reference definition: [, image, <angled>, inline, ref] — shared with the importer. */
+export const MD_LINK = /(!?)\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))|^\s*\[[^\]]+\]:\s*(\S+)/gm
+
+/**
+ * Unresolved links recorded at import that still occur as links in the prose. Older imports also
+ * recorded bracket pairs inside formulas, e.g. `[\Phi](s',m',o')`; those are not links.
+ */
+export function unresolvedLinks(n: Pick<ResearchNode, 'body' | 'extra'>): string[] {
+  const stored = Array.isArray(n.extra?.unresolved) ? n.extra.unresolved.filter((x): x is string => typeof x === 'string') : []
+  if (!stored.length) return []
+  const live = new Set(proseMatches(n.body, MD_LINK).map((m) => m[2] || m[3] || m[4]))
+  return stored.filter((href) => live.has(href))
 }
 
 export function sourceOf(n: ResearchNode): string {

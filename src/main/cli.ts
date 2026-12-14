@@ -24,6 +24,7 @@ import {
   shortId,
   sourceOf,
   topicLabel,
+  unresolvedLinks,
   workState
 } from '../shared/research'
 import type { MetricEntry, NodePatch, NodeStatus, PaperRecord, ProjectRecord, ProjectStatus, ProposalAction, ResearchNode } from '../shared/types'
@@ -91,8 +92,13 @@ const PROJECT_STATUSES: ProjectStatus[] = ['idea', 'exploring', 'experimenting',
 class Failure extends Error {
   constructor(message: string, readonly details: Record<string, unknown> = {}) { super(message) }
 }
+/** "ideas create work --help" once the command is known: points at the one relevant synopsis. */
+let helpHint = 'ideas --help'
+const WHERE: Record<string, string> = {
+  '--expect': '：用最近一次 read、brief 或写入返回的 rev（ideas read P/N --json）'
+}
 function requireValue(s: string | undefined, flag: string): string {
-  if (!s?.trim()) throw new Failure('缺少 ' + flag + '，请参阅 ideas --help')
+  if (!s?.trim()) throw new Failure('缺少 ' + flag + (WHERE[flag] ?? '') + '。用法见 ' + helpHint)
   return s
 }
 
@@ -386,6 +392,9 @@ async function main() {
   if (v.shiori !== undefined) requireValue(v.shiori, '--shiori')
   if (v.file !== undefined) requireValue(v.file, '--file')
   const [command, target] = positionals
+  if (COMMANDS.some(([k]) => k === command || k === command + ' ' + target)) {
+    helpHint = 'ideas ' + (command === 'create' && target ? command + ' ' + target : command) + ' --help'
+  }
   if (v.help || !argv.length) {
     const text = helpFor(command, target)
     return output({ usage: text }, text)
@@ -884,7 +893,7 @@ async function createCard(
     if (opts.file) {
       const result = await importIdea(ctx, p.id, opts.file, { title: opts.title, summary: opts.summary })
       const node = resolveNode(result.project, result.nodeId)
-      const unresolved = Array.isArray(node.extra?.unresolved) ? node.extra.unresolved : []
+      const unresolved = unresolvedLinks(node)
       return output(
         { ...info(node), existed: result.existed, source: sourceOf(node), unresolved },
         (result.existed ? '来源已导入，原稿未动：' : '已创建 ') +

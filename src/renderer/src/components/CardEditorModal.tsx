@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronRight, ClipboardCopy, Copy, FolderOpen, GitFork, Link2, Snowflake, Trash2, X } from 'lucide-react'
 import { NODE_STATUSES, nodeStatusOption, normalizeNodeStatus } from '../../../shared/status'
-import { contentKey, imagePaths, isDiscussion, isIdea, isWork, pendingFor, localDay, decisionsFor, progressAt, workResult, sourceOf, worksForIdea } from '../../../shared/research'
+import { contentKey, unresolvedLinks, imagePaths, isDiscussion, isIdea, isWork, pendingFor, localDay, decisionsFor, progressAt, workResult, sourceOf, worksForIdea } from '../../../shared/research'
 import type { ProjectRecord, NodeType, ResearchNode, SaveNodeResult } from '../../../shared/types'
 import { errMsg, fileBytes, hasFiles, imageExt, isImageFile } from '../lib/files'
 import { renderMarkdown } from '../lib/markdown'
@@ -69,7 +69,7 @@ export const CardEditorModal: React.FC<CardEditorModalProps> = ({
   /** Content the draft is based on; a newer revision with the same content only moved the review queue. */
   const baseKeyRef = useRef(contentKey(node))
   const archived = useRef<{ draft: ResearchNode; path: string } | null>(null)
-  const missing = Array.isArray(draft.extra?.unresolved) ? draft.extra.unresolved : []
+  const missing = unresolvedLinks(draft)
   const pending = isWork(node) ? [] : pendingFor(project, node)
   const source = sourceOf(draft)
   const linked = project.nodes.filter(

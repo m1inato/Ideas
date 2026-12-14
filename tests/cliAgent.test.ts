@@ -130,6 +130,20 @@ describe('revisions and snapshots', () => {
   })
 })
 
+describe('canvas placement', () => {
+  it('stacks linked papers below the Idea and puts its discussion above', () => {
+    const { dir, run, file } = vault()
+    const { p, idea } = project(run, file)
+    for (let i = 1; i <= 6; i++) run('create', 'paper', '--id', 'p' + i, '--title', 'P' + i, '--link', `${p}/n1`)
+    const d = run('create', 'discussion', '--under', `${p}/n1`, '--title', '争议')
+    const pos = JSON.parse(readFileSync(join(dir, 'projects', p, 'canvas.json'), 'utf8')).positions
+    const top = pos[idea.id].y
+    const papers = Object.entries(pos).filter(([k]) => k.startsWith('paper:')).map(([, v]) => (v as { y: number }).y)
+    expect(Math.min(...papers)).toBeGreaterThanOrEqual(top)
+    expect(pos[d.id].y).toBeLessThan(top)
+  })
+})
+
 describe('decision log', () => {
   it('keeps one entry when a judgment is reworded right away', () => {
     const { run, file } = vault()

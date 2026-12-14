@@ -1388,7 +1388,7 @@ async function patchNodeInternal(
     const colX = Math.round(base.x - 320)
     for (const id of pins) {
       const key = 'paper:' + id
-      positions[key] ??= nearby(positions, project.nodes, { x: colX, y: Math.round(base.y) }, 'down', PAPER_NODE_H, PAPER_NODE_W, 'vertical')
+      positions[key] ??= nearby(positions, project.nodes, { x: colX, y: Math.round(base.y) }, 'down', PAPER_NODE_H, PAPER_NODE_W, 'vertical', true)
     }
     const pinned = applyCanvasPatch(canvas, { positions, pinPapers: pins })
     await writeCanvas(ctx, projectId, raw, pinned)

@@ -657,7 +657,8 @@ export function nearby(
   axis: 'right' | 'down',
   height: number,
   width = RESEARCH_NODE_W,
-  spread: 'horizontal' | 'vertical' = axis === 'down' ? 'horizontal' : 'vertical'
+  spread: 'horizontal' | 'vertical' = axis === 'down' ? 'horizontal' : 'vertical',
+  oneWay = spread === 'horizontal'
 ): CanvasNodePosition {
   const sizes = new Map(nodes.map((n) => [n.id, estimatedHeight(n)]))
   const occupied = Object.entries(positions).map(([id, pos]) => {
@@ -675,9 +676,10 @@ export function nearby(
   const stepY = height + 52
 
   // First try staying on the preferred sibling band. Columns of Works flow rightwards only: stepping
-  // left would cross the parent's column or the paper rail. Vertical bands try below, then above.
-  const signs = spread === 'horizontal' ? [1] : [1, -1]
-  for (let step = 0; step <= (spread === 'horizontal' ? 16 : 8); step++) {
+  // left would cross the parent's column or the paper rail. Vertical bands try below, then above,
+  // unless `oneWay` (a paper rail grows downwards, keeping the space over an Idea for discussions).
+  const signs = oneWay ? [1] : [1, -1]
+  for (let step = 0; step <= (oneWay ? 16 : 8); step++) {
     for (const sign of step === 0 ? [1] : signs) {
       const pos = {
         x: start.x + (spread === 'horizontal' ? step * sign * stepX : 0),

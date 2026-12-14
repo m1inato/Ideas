@@ -2990,8 +2990,11 @@ body {
   color: hsl(var(--muted-foreground));
   overflow: hidden;
   text-overflow: ellipsis;
+  flex-shrink: 1;
+  min-width: 3em;
 }
 .metric-value {
+  flex-shrink: 0;
   font-family: var(--font-mono);
   font-weight: 600;
   color: hsl(var(--foreground));
@@ -2999,6 +3002,11 @@ body {
 .metric-delta {
   font-family: var(--font-mono);
   color: hsl(var(--muted-foreground));
+  /* A long note in the change slot gives way before the key and value. */
+  flex-shrink: 100;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .metric-delta.is-up {
   color: hsl(var(--success));
@@ -3228,6 +3236,16 @@ body {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* Chips size to their text; keep a long metric key inside the cell (it ellipsizes) instead of
+   spilling left over the core-idea column. */
+.m-progress > .metric-chips {
+  max-width: 100%;
+  min-width: 0;
+}
+.m-progress .metric-chip {
   min-width: 0;
 }
 .m-row-sub svg + span {
