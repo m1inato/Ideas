@@ -16,6 +16,7 @@ import {
   type Connection,
   type Edge,
   type Node,
+  type NodeChange,
   type NodeProps
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -243,7 +244,8 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ id, dat
               onKeyDown={(e) => {
                 e.stopPropagation()
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                if (e.key === 'Enter') {
+                // Tab finishes the title like Enter; letting it through would focus a hidden card button.
+                if (e.key === 'Enter' || e.key === 'Tab') {
                   e.preventDefault()
                   commitOnce(titleDraft)
                 } else if (e.key === 'Escape') {
@@ -399,7 +401,8 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchCardData>>> = ({ id, dat
             onKeyDown={(e) => {
               e.stopPropagation()
               if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter') {
+              // Tab finishes the title like Enter; letting it through would focus a hidden card button.
+              if (e.key === 'Enter' || e.key === 'Tab') {
                 e.preventDefault()
                 commitOnce(titleDraft)
               } else if (e.key === 'Escape') {
@@ -1348,6 +1351,45 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
     [setRfNodes]
   )
 
+  // Arrow keys move the selected cards (React Flow keyboard a11y) without any drag event. Save those
+  // moves too, once the keys settle, as one undo step; otherwise the cards jump back on the next reload.
+  const nudgeRef = useRef<{ timer?: ReturnType<typeof setTimeout>; ids: Set<string>; flush?: () => void }>({ ids: new Set() })
+  const handleNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      onNodesChange(changes)
+      if (draggingRef.current) return
+      const moved = changes.filter((c) => c.type === 'position' && !c.dragging && c.position)
+      if (!moved.length) return
+      const nudge = nudgeRef.current
+      for (const c of moved) if ('id' in c) nudge.ids.add(c.id)
+      if (nudge.timer) clearTimeout(nudge.timer)
+      nudge.flush = () => {
+        const positions: Record<string, CanvasNodePosition> = {}
+        const upsertSections: CanvasSection[] = []
+        for (const n of reactFlow.getNodes()) {
+          if (!nudge.ids.has(n.id)) continue
+          const at = { x: Math.round(n.position.x), y: Math.round(n.position.y) }
+          if (n.type === 'research' || n.type === 'paper') positions[n.id] = at
+          else if (n.type === 'section') {
+            const sec = sections.find((x) => x.id === n.id)
+            if (sec) upsertSections.push({ ...sec, ...at })
+          }
+        }
+        nudge.ids.clear()
+        nudge.timer = undefined
+        nudge.flush = undefined
+        if (Object.keys(positions).length || upsertSections.length) onUpdateCanvas({ positions, upsertSections }, '微调位置')
+      }
+      nudge.timer = setTimeout(() => nudge.flush?.(), 450)
+    },
+    [onNodesChange, reactFlow, sections, onUpdateCanvas]
+  )
+  useEffect(() => () => {
+    const nudge = nudgeRef.current
+    if (nudge.timer) clearTimeout(nudge.timer)
+    nudge.flush?.()
+  }, [])
+
   const handleNodeDragStop = useCallback(
     (_event: unknown, draggedNode: Node, allDragged: Node[]) => {
       draggingRef.current = false
@@ -1698,8 +1740,8 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         if (project.kind === 'research') onForkNode(selectedResearchNode, 'work')
         else onAddSiblingNode(selectedResearchNode)
       } else if (e.key === 'Tab' && selectedResearchNode) {
-        if (project.kind === 'research' && isDiscussion(selectedResearchNode)) return
         e.preventDefault()
+        if (project.kind === 'research' && isDiscussion(selectedResearchNode)) return
         if (project.kind === 'research') {
           if (e.shiftKey) {
             if (isWork(selectedResearchNode)) onTriggerIdea(selectedResearchNode)
@@ -1714,6 +1756,9 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
       } else if (code === 'Space' && !e.shiftKey && selectedResearchNode) {
         e.preventDefault()
         onEditNode(selectedResearchNode.id)
+      } else if (e.key === 'Tab') {
+        // Nothing to extend: keep focus off the hidden buttons on cards, where Enter or Space would press them.
+        e.preventDefault()
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -1804,7 +1849,7 @@ const CanvasInner: React.FC<CanvasViewProps> = ({
         }}
         edgeTypes={edgeTypes}
         nodeTypes={nodeTypes}
-        onNodesChange={onNodesChange}
+        onNodesChange={handleNodesChange}
         onBeforeDelete={async ({ nodes, edges }) => {
           // React Flow adds incident edges even when only an unpin was requested.
           // The vault removes dependent references in the same undo record as the nodes.
