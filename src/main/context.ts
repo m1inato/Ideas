@@ -8,6 +8,7 @@ import {
   proposalActionLabel, proposalTopic, topicLabel, shortId,
   receipts,
   role,
+  unresolvedLinks,
   sourceOf,
   worksForIdea,
   workState
@@ -141,8 +142,8 @@ export function compileBranchContext(project: ProjectRecord, targetNodeId: strin
     }
     const source = sourceOf(node)
     if (source) lines.push('- 原稿：' + source)
-    if (Array.isArray(node.extra?.unresolved) && node.extra.unresolved.length)
-      lines.push('- 待定位，未核验：' + node.extra.unresolved.join('、'))
+    const unresolved = unresolvedLinks(node)
+    if (unresolved.length) lines.push('- 待定位，未核验：' + unresolved.join('、'))
     if (node.extra?.summary) lines.push('- 主张：' + node.extra.summary)
     if (node.judgment) {
       const stamp = node.judgmentAt ? `（${localDay(node.judgmentAt)}）` : ''

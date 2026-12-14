@@ -24,6 +24,7 @@ import {
   shortId,
   sourceOf,
   topicLabel,
+  unresolvedLinks,
   workState
 } from '../shared/research'
 import type { MetricEntry, NodePatch, NodeStatus, PaperRecord, ProjectRecord, ProjectStatus, ProposalAction, ResearchNode } from '../shared/types'
@@ -884,7 +885,7 @@ async function createCard(
     if (opts.file) {
       const result = await importIdea(ctx, p.id, opts.file, { title: opts.title, summary: opts.summary })
       const node = resolveNode(result.project, result.nodeId)
-      const unresolved = Array.isArray(node.extra?.unresolved) ? node.extra.unresolved : []
+      const unresolved = unresolvedLinks(node)
       return output(
         { ...info(node), existed: result.existed, source: sourceOf(node), unresolved },
         (result.existed ? '来源已导入，原稿未动：' : '已创建 ') +
