@@ -92,8 +92,13 @@ const PROJECT_STATUSES: ProjectStatus[] = ['idea', 'exploring', 'experimenting',
 class Failure extends Error {
   constructor(message: string, readonly details: Record<string, unknown> = {}) { super(message) }
 }
+/** "ideas create work --help" once the command is known: points at the one relevant synopsis. */
+let helpHint = 'ideas --help'
+const WHERE: Record<string, string> = {
+  '--expect': '：用最近一次 read、brief 或写入返回的 rev（ideas read P/N --json）'
+}
 function requireValue(s: string | undefined, flag: string): string {
-  if (!s?.trim()) throw new Failure('缺少 ' + flag + '，请参阅 ideas --help')
+  if (!s?.trim()) throw new Failure('缺少 ' + flag + (WHERE[flag] ?? '') + '。用法见 ' + helpHint)
   return s
 }
 
@@ -387,6 +392,9 @@ async function main() {
   if (v.shiori !== undefined) requireValue(v.shiori, '--shiori')
   if (v.file !== undefined) requireValue(v.file, '--file')
   const [command, target] = positionals
+  if (COMMANDS.some(([k]) => k === command || k === command + ' ' + target)) {
+    helpHint = 'ideas ' + (command === 'create' && target ? command + ' ' + target : command) + ' --help'
+  }
   if (v.help || !argv.length) {
     const text = helpFor(command, target)
     return output({ usage: text }, text)
